@@ -3,6 +3,22 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Added — v6 memory dynamics (anima port)
+
+Schema v6. `extractions` gains `hit_count`, `last_hit_ts`, `consolidated`, `links`; new `operator_brief` table. The migration is idempotent and preserves all rows (verified against a live 669-row index).
+
+- **Retrieval reinforcement (testing effect).** The MCP `recall` tool now appends surfaced extraction ids to a read-only hit spool (`<data>/recall_hits.jsonl`); the next ingest or consolidate drains them into `hit_count`/`last_hit_ts`. Hook injections never reinforce — only model-initiated recall is attention. Query-time composite scoring uses a stability-scaled recency (half-life x (1 + 0.6*hits + 2.0*confidence)); zero-hit rows score exactly as pre-v6. `recall` searches now use the `answer` weight mode (relevance 0.7 / recency 0.15 / kind 0.15) — a direct question is a similarity problem.
+- **Dedup-to-reinforce at ingest.** A re-extraction with identical (kind, content, project_key) bumps the original row instead of inserting a duplicate: `hit_count + 1`, `score = max(old, new)`.
+- **NREM gists + reflection + operator brief** (`index/gists.py`, weekly consolidate): same-project paraphrase clusters distill into `gist` rows with provenance `links`; `insight` rows capture cross-project patterns; `build_operator_brief` writes a versioned <=250-word narrative from lived material only. New MCP tool `get_operator_brief`. `recall` accepts `kind="gist" | "insight"`.
+- **Source-quality confidence floor** (`index/decay.py`): tier-4 sources (explicit_user_assertion) never decay below 0.4 — no heuristic, refinement, decay pass, or conflict resolution can bury a direct personal fact.
+- **`lib/sources/anima.py`**: session-source adapter for the anima journal (`<runtime>/journal.jsonl`). percept:user -> UserRecord; thought/say/remember/goal/dream -> AssistantRecord; sensor percepts and lifecycle entries skipped.
+- **`index/dynamics.py`**: `bump_hits`, `stability_factor`, `reinforce_duplicates`, `staleness_report`, hit-spool bridge, operator-brief get/set.
+
+### Fixed
+
+- `vec/rrf._fts_search` TypeError fallback now retries with kwargs before dropping to positional-only, so the `kind` filter survives an evolved `search_extractions` signature.
+- `search_extractions` guards the v6 columns (pre-v6 DB retries without them via `_strip_v6_columns`).
+- Schema-version tests updated to v6.
 
 ### Fixed — post-compact recall is the memory the summary drops
 

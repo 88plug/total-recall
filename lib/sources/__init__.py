@@ -78,6 +78,10 @@ try:
     from lib.sources.pi import PiSource  # noqa: F401
 except Exception:  # pragma: no cover
     PiSource = None  # type: ignore[assignment]
+try:
+    from lib.sources.anima import AnimaSource  # noqa: F401
+except Exception:  # pragma: no cover
+    AnimaSource = None  # type: ignore[assignment]
 
 __all__ = [
     "SessionFile",
@@ -96,4 +100,5 @@ __all__ = [
     "GooseSource",
     "GrokSource",
     "PiSource",
+    "AnimaSource",
 ]

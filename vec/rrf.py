@@ -476,6 +476,7 @@ def hybrid_search(
     limit: int = 10,
     cwd: str | None = None,
     kind: str | None = None,
+    weight_mode: str = "orient",
 ) -> list[Any]:
     """FTS5 + dense vector search fused on ``extraction_id``.
 
@@ -493,7 +494,8 @@ def hybrid_search(
     if not query or not query.strip():
         return []
 
-    fts_hits = _fts_search(conn, query, limit=limit * 3, cwd=cwd, kind=kind)
+    fts_hits = _fts_search(conn, query, limit=limit * 3, cwd=cwd, kind=kind,
+                            weight_mode=weight_mode)
 
     if embedder is None or not _vec_available(conn):
         # FTS5-only path. Still apply `limit`.
@@ -590,9 +592,13 @@ def _fts_search(
     limit: int,
     cwd: str | None,
     kind: str | None,
+    weight_mode: str = "orient",
 ) -> list[Any]:
     """Call WT-4's `search_extractions` if present; otherwise fall back to a
     minimal inline FTS5 query so this branch is testable in isolation.
+
+    ``weight_mode`` forwards the composite-blend choice ("answer" for
+    model-initiated recall, "orient" for hooks/signposts).
     """
     try:
         from index.query import search_extractions  # type: ignore[import-not-found]
@@ -601,11 +607,24 @@ def _fts_search(
 
     try:
         return list(
-            search_extractions(conn, query, limit=limit, cwd=cwd, kind=kind)  # type: ignore[call-arg]
+            search_extractions(
+                conn, query, limit=limit, cwd=cwd, kind=kind,
+                weight_mode=weight_mode,
+            )
         )
     except TypeError:
-        # WT-4's signature might evolve; try positional-only.
+        # WT-4's signature might evolve; retry without the newest kwargs
+        # only (keep query/limit/cwd/kind so the kind filter survives the
+        # fallback), then positional-only as a last resort. The caller
+        # (corrections_tools) re-filters by kind in Python, so a dropped
+        # filter here is recoverable — but keeping it avoids relying on that.
         try:
+            return list(
+                search_extractions(  # type: ignore[call-arg]
+                    conn, query, limit=limit, cwd=cwd, kind=kind
+                )
+            )
+        except TypeError:
             return list(search_extractions(conn, query))  # type: ignore[call-arg]
         except sqlite3.OperationalError:
             return _inline_fts_search(conn, query, limit=limit, cwd=cwd, kind=kind)

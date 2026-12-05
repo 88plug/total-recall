@@ -276,6 +276,8 @@ def _create_schema(conn: sqlite3.Connection) -> None:
 @pytest.fixture
 def tmp_db_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("TOTAL_RECALL_DB_DIR", str(tmp_path))
+    # v6: keep the hit spool inside the test sandbox.
+    monkeypatch.setenv("TOTAL_RECALL_HITS_SPOOL", str(tmp_path / "recall_hits.jsonl"))
     for mod in (
         "mcp_server",
         "mcp_server.server",
@@ -292,7 +294,7 @@ def tmp_db_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def fake_index_query(monkeypatch: pytest.MonkeyPatch):
     fake = types.ModuleType("index.query")
 
-    def search_extractions(conn, query=None, cwd=None, kind=None, limit=10, session_id=None):  # noqa: ANN001
+    def search_extractions(conn, query=None, cwd=None, kind=None, limit=10, session_id=None, weight_mode="orient"):  # noqa: ANN001
         sql = "SELECT * FROM extractions WHERE 1=1"
         params: list = []
         if cwd:

@@ -488,6 +488,45 @@ def _report_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "archived": vocab.get("archived", 0),
         }
     )
+    gists = report.get("gists") or {}
+    rows.append(
+        {
+            "section": "gists",
+            "target": "nrem",
+            "scanned": gists.get("sources_consolidated", 0),
+            "changed": gists.get("gists", 0),
+            "archived": gists.get("clusters", 0),
+        }
+    )
+    rows.append(
+        {
+            "section": "reflection",
+            "target": "insights",
+            "scanned": 0,
+            "changed": len(report.get("insights") or []),
+            "archived": 0,
+        }
+    )
+    staleness = report.get("staleness") or {}
+    rows.append(
+        {
+            "section": "staleness",
+            "target": "extractions",
+            "scanned": staleness.get("total", 0),
+            "changed": staleness.get("recalled_ever", 0),
+            "archived": staleness.get("stale", 0),
+        }
+    )
+    brief = report.get("brief") or {}
+    rows.append(
+        {
+            "section": "operator_brief",
+            "target": "narrative",
+            "scanned": 0,
+            "changed": brief.get("version", 0) or 0,
+            "archived": brief.get("words", 0),
+        }
+    )
     dream = report.get("dream") or {}
     rows.append(
         {
@@ -535,6 +574,8 @@ def consolidate_cmd(ctx: click.Context, dry_run: bool, verbose: bool) -> None:
     decay_mod = _try_import("index.decay")
     tentative_mod = _try_import("index.tentative")
     dream_mod = _try_import("index.dream")
+    gists_mod = _try_import("index.gists")
+    dynamics_mod = _try_import("index.dynamics")
     adjusted_conf: Callable[..., float] | None = (
         getattr(decay_mod, "adjusted_confidence", None) if decay_mod else None
     )
@@ -548,6 +589,10 @@ def consolidate_cmd(ctx: click.Context, dry_run: bool, verbose: bool) -> None:
         "vocabulary": {},
         "drift_candidates": [],
         "dream": {},
+        "gists": {},
+        "insights": [],
+        "brief": {},
+        "staleness": {},
         "skipped": [],
     }
 
@@ -556,6 +601,19 @@ def consolidate_cmd(ctx: click.Context, dry_run: bool, verbose: bool) -> None:
         report["skipped"].append("db-missing")
         _emit(ctx, report, as_json)
         return
+
+    # Cold-path LLM for gist distillation / reflection / brief polish.
+    # None (provider=none or no daemon) degrades to the heuristic path
+    # inside index.gists — consolidate never fails on a missing model.
+    llm = None
+    try:
+        from extractors.llm.client import get_default_client
+
+        _c = get_default_client()
+        if _c is not None and _c.available:
+            llm = _c
+    except Exception:  # noqa: BLE001
+        llm = None
 
     try:
         # All write operations sit inside ONE transaction so a mid-pass crash
@@ -583,6 +641,44 @@ def consolidate_cmd(ctx: click.Context, dry_run: bool, verbose: bool) -> None:
             click.echo("[consolidate] auto-dream cleanup", err=True)
         report["dream"] = _auto_dream_cleanup(conn, dream_mod, dry_run=dry_run)
 
+        # --- v6 memory dynamics -------------------------------------------------
+        # Drain the read-only MCP's recall hit spool first (inside the
+        # transaction: reinforcement counts as a write).
+        if dynamics_mod is not None:
+            try:
+                drained = dynamics_mod.drain_hit_spool(conn)
+                if drained:
+                    report["staleness"]["spool_drained"] = drained
+            except Exception as exc:  # noqa: BLE001
+                report["skipped"].append(f"hit_spool: {exc!r}")
+
+        # NREM gists: cluster unconsolidated extractions, distill, mark
+        # sources consolidated (provenance links in extractions.links).
+        if gists_mod is not None:
+            if verbose:
+                click.echo("[consolidate] gists (NREM)", err=True)
+            try:
+                report["gists"] = gists_mod.consolidate_gists(conn, llm)
+            except Exception as exc:  # noqa: BLE001
+                report["skipped"].append(f"gists: {exc!r}")
+        else:
+            report["skipped"].append("gists: module missing")
+
+        # Reflection: cross-project insights from top-score extractions.
+        if gists_mod is not None:
+            try:
+                report["insights"] = gists_mod.reflect(conn, llm)
+            except Exception as exc:  # noqa: BLE001
+                report["skipped"].append(f"reflect: {exc!r}")
+
+        # Staleness report (read-only): effective age under stability
+        # scaling, for the human report.
+        if dynamics_mod is not None:
+            try:
+                report["staleness"] = dynamics_mod.staleness_report(conn)
+            except Exception as exc:  # noqa: BLE001
+                report["skipped"].append(f"staleness: {exc!r}")
+
         if dry_run:
             conn.execute("ROLLBACK")
         else:
@@ -593,6 +689,30 @@ def consolidate_cmd(ctx: click.Context, dry_run: bool, verbose: bool) -> None:
         raise
     finally:
         conn.close()
+
+    # Operator brief (anima self-model port): versioned narrative from
+    # lived material only, rebuilt after the tables above are committed.
+    # Outside the transaction — the optional LLM polish can be slow.
+    if gists_mod is not None and not dry_run:
+        try:
+            _bc = _open_conn(db_path)
+            if _bc is not None:
+                try:
+                    report["brief"] = {
+                        "version": None,
+                        "words": len(
+                            gists_mod.build_operator_brief(_bc, llm) or ""
+                        ),
+                    }
+                    from index.dynamics import get_operator_brief as _gob
+
+                    _b = _gob(_bc)
+                    if _b:
+                        report["brief"]["version"] = _b.get("version")
+                finally:
+                    _bc.close()
+        except Exception as exc:  # noqa: BLE001
+            report["skipped"].append(f"brief: {exc!r}")
 
     report["finished_iso"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _emit(ctx, report, as_json)

@@ -57,6 +57,8 @@ def _clear_mcp_modules() -> None:
 def tmp_db_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the server at a temp DB dir before it's imported."""
     monkeypatch.setenv("TOTAL_RECALL_DB_DIR", str(tmp_path))
+    # v6: keep the hit spool inside the test sandbox, not the real home dir.
+    monkeypatch.setenv("TOTAL_RECALL_HITS_SPOOL", str(tmp_path / "recall_hits.jsonl"))
     # Keep unit tests off dense ollama backfill (TOTAL_RECALL_VEC=0).
     monkeypatch.setenv("TOTAL_RECALL_VEC", "0")
     _clear_mcp_modules()
@@ -87,7 +89,7 @@ def fake_index_query(monkeypatch: pytest.MonkeyPatch):
 
     fake = types.ModuleType("index.query")
 
-    def search_extractions(conn, query=None, cwd=None, kind=None, limit=10, session_id=None):  # noqa: ANN001
+    def search_extractions(conn, query=None, cwd=None, kind=None, limit=10, session_id=None, weight_mode="orient"):  # noqa: ANN001
         sql = "SELECT * FROM extractions WHERE 1=1"
         params: list = []
         if cwd:
@@ -302,6 +304,8 @@ EXPECTED_TOOLS = {
     "get_workflow_profile",
     "get_satisfaction_profile",
     "list_implicit_preferences",
+    # v6 memory dynamics
+    "get_operator_brief",
 }
 
 # Minimal valid args for call_tool smoke. Prefer defaults; only fill required.
@@ -315,6 +319,7 @@ MINIMAL_TOOL_ARGS: dict[str, dict] = {
     "get_active_goal": {},
     "get_decision_for_topic": {"topic": "x"},
     "get_machine_inventory": {},
+    "get_operator_brief": {},
     "get_operator_context": {},
     "get_operator_profile": {},
     "get_past_truth_assertions": {},
@@ -370,6 +375,8 @@ def test_recall_schema_enums(server_module):
         "progress",
         "domain_fact",
         "away_summary",
+        "gist",
+        "insight",
     }
     assert set(props["scope"]["enum"]) == {"this_cwd", "all_projects"}
 

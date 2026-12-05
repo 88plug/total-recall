@@ -63,7 +63,10 @@ from mcp_server.bounds import (  # noqa: E402,F401
 from mcp_server.bounds import (  # noqa: E402,F401
     TEXT_KEYS as _TEXT_KEYS,
 )
-from mcp_server.bounds import bound_response as _bound_response  # noqa: E402,F401
+from mcp_server.bounds import (  # noqa: E402,F401
+    bound_response as _bound_response,
+    bound_text_fields as _bound_text_fields,
+)
 from mcp_server.bounds import bound_text_fields as _bound_hit_text  # noqa: E402,F401
 from mcp_server.bounds import clamp_limit as _clamp_limit  # noqa: E402,F401
 
@@ -135,6 +138,21 @@ def _load_query_module():
         log.warning("index.query unavailable: %s", e)
         return None
     return query
+
+
+def _load_dynamics_module():
+    """
+    Return the v6 index.dynamics module or None (logged, non-fatal).
+
+    v6 memory dynamics (retrieval reinforcement) is a progressive
+    enhancement; an older sibling branch without it must not fail recall.
+    """
+    try:
+        from index import dynamics  # type: ignore
+    except Exception as e:  # ImportError or any submodule blow-up
+        log.debug("index.dynamics unavailable: %s", e)
+        return None
+    return dynamics
 
 
 def _load_vec_module():
@@ -270,6 +288,8 @@ def recall(
         "progress",
         "domain_fact",
         "away_summary",
+        "gist",
+        "insight",
     ] = "any",
     scope: Literal["this_cwd", "all_projects"] = "this_cwd",
     limit: int = 5,
@@ -304,6 +324,7 @@ def recall(
                 limit=limit,
                 cwd=cwd_filter,
                 kind=kind_filter,
+                weight_mode="answer",
             )
         return query_mod.search_extractions(
             conn,
@@ -311,13 +332,35 @@ def recall(
             cwd=cwd_filter,
             kind=kind_filter,
             limit=limit,
+            weight_mode="answer",
         )
 
     try:
         hits, scope_used, fell_back = _run_with_scope_fallback(scope, _run)
     except Exception as e:
         log.exception("recall() failed")
+        with contextlib.suppress(Exception):
+            conn.close()
         return [{"error": f"recall failed: {e!r}"}]
+
+    # v6 testing effect: the model asked for these rows — that is attention.
+    # This connection is read-only (mode=ro), so reinforcement goes through
+    # the hit spool: append the surfaced extraction ids to
+    # <data>/recall_hits.jsonl, and the next writable pass (ingest stop hook,
+    # consolidate timer) drains them into hit_count/last_hit_ts. Hook
+    # injections never take this path.
+    try:
+        dyn = _load_dynamics_module()
+        if dyn is not None:
+            ids = [
+                h.extraction_id
+                for h in hits
+                if getattr(h, "extraction_id", 0)
+            ]
+            if ids:
+                dyn.spool_hits(ids)
+    except Exception:  # noqa: BLE001 — reinforcement is best-effort
+        log.debug("recall: reinforcement spool skipped", exc_info=True)
     finally:
         with contextlib.suppress(Exception):
             conn.close()
@@ -326,6 +369,42 @@ def recall(
     if fell_back:
         out.insert(0, _scope_meta(scope_used, fell_back, scope))
     return out
+
+
+@mcp.tool(title="Get Operator Brief", annotations=ToolAnnotations(readOnlyHint=True))
+@_traced("mcp.get_operator_brief")
+def get_operator_brief() -> dict:
+    """
+    The versioned narrative operator brief: who the operator is, what they work on, standing
+    decisions, active goals, and the distilled durable knowledge (gists) — assembled from lived
+    material only by the weekly consolidate pass (index.gists.build_operator_brief, the anima
+    self-model port). Read this at session start for orientation; field-level detail lives in
+    get_operator_profile / list_standing_decisions / list_goals. Returns
+    {text, version, updated_ts, sources} or {missing: true} when no brief has been built yet.
+    """
+    conn = get_conn()
+    if conn is None:
+        return _index_missing_error()
+
+    try:
+        from index.dynamics import get_operator_brief
+
+        brief = get_operator_brief(conn)
+    except Exception as e:  # noqa: BLE001
+        log.exception("get_operator_brief() failed")
+        return {"error": f"operator brief read failed: {e!r}"}
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    if brief is None:
+        return {"missing": True}
+    return {
+        "text": _bound_text_fields({"text": brief.get("text", "")}).get("text", ""),
+        "version": brief.get("version"),
+        "updated_ts": brief.get("updated_ts"),
+        "sources": brief.get("sources", []),
+    }
 
 
 @mcp.tool(title="Prior Sessions for CWD", annotations=ToolAnnotations(readOnlyHint=True))

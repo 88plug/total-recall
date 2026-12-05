@@ -1340,6 +1340,43 @@ def _commit_parsed(
         except Exception as exc:  # noqa: BLE001
             log.warning("structured projection failed (non-fatal): %s", exc)
 
+        # v6 dedup-to-reinforce (anima store.remember): a re-extraction
+        # with identical (kind, content, project_key) in a later session is
+        # not a second row — the original is bumped (hit_count + 1,
+        # last_hit_ts, score = max) and the duplicate dropped. Repetition
+        # is rehearsal. Incremental path only; bulk rebuild gets one cold
+        # pass via the same function. Best-effort: never fails an ingest.
+        try:
+            from index.dynamics import reinforce_duplicates
+        except Exception:  # noqa: BLE001
+            reinforce_duplicates = None
+        if reinforce_duplicates is not None:
+            try:
+                report = reinforce_duplicates(conn, before_e)
+                if report.get("reinforced"):
+                    log.info(
+                        "ingest: dedup-to-reinforce folded %d duplicate "
+                        "extraction(s) into originals",
+                        report["reinforced"],
+                    )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("dedup-to-reinforce skipped (non-fatal): %s", exc)
+
+        # Drain the recall hit spool (read-only MCP appends surfaced ids;
+        # the writable ingest pass applies them). Bounded per pass so an
+        # unbounded spool can't stall an ingest.
+        try:
+            from index.dynamics import drain_hit_spool
+        except Exception:  # noqa: BLE001
+            drain_hit_spool = None
+        if drain_hit_spool is not None:
+            try:
+                drained = drain_hit_spool(conn)
+                if drained:
+                    log.info("ingest: drained %d recall hit(s) into hit_count", drained)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("hit spool drain skipped (non-fatal): %s", exc)
+
     # Incremental profile updates (cheap hot path per R2 research).
     # Wrapped in try/except — these are best-effort and must never fail
     # the ingest. Each updater is responsible for its own persistence so

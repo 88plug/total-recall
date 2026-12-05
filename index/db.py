@@ -412,7 +412,7 @@ def rebuild_fts_indexes(
     return out
 
 
-_CURRENT_SCHEMA_VERSION = "5"
+_CURRENT_SCHEMA_VERSION = "6"
 
 
 def _read_schema_version(conn: sqlite3.Connection) -> str | None:
@@ -560,6 +560,52 @@ def _migrate_to_v5(conn: sqlite3.Connection) -> None:
         conn.execute("ANALYZE")
 
 
+def _migrate_to_v6(conn: sqlite3.Connection) -> None:
+    """Idempotent v* → v6 migration.
+
+    Adds the memory-dynamics columns to ``extractions``:
+      * ``hit_count`` / ``last_hit_ts`` — retrieval reinforcement (testing
+        effect). Zero-hit rows score exactly as they did pre-v6.
+      * ``consolidated`` — 1 once the row has been folded into a gist.
+      * ``links`` — JSON array of source extraction ids for gists.
+
+    And the ``operator_brief`` table (versioned narrative self-model,
+    rewritten by the weekly consolidate). All ALTERs are guarded by
+    PRAGMA table_info checks so re-runs are no-ops. The FTS sync trigger
+    fires on any UPDATE; the consolidation/gist writes go through the
+    normal path so the index stays consistent.
+    """
+    ext_cols = _table_columns(conn, "extractions")
+    if ext_cols:
+        added = False
+        if "hit_count" not in ext_cols:
+            conn.execute(
+                "ALTER TABLE extractions ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 0"
+            )
+            added = True
+        if "last_hit_ts" not in ext_cols:
+            conn.execute("ALTER TABLE extractions ADD COLUMN last_hit_ts INTEGER")
+            added = True
+        if "consolidated" not in ext_cols:
+            conn.execute(
+                "ALTER TABLE extractions ADD COLUMN consolidated INTEGER NOT NULL DEFAULT 0"
+            )
+            added = True
+        if "links" not in ext_cols:
+            conn.execute("ALTER TABLE extractions ADD COLUMN links TEXT")
+            added = True
+        if added:
+            # Fresh installs got the index straight from schema.sql; ALTER'd
+            # DBs need it here (CREATE IF NOT EXISTS makes both safe).
+            with contextlib.suppress(sqlite3.DatabaseError):
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_extractions_unconsolidated "
+                    "ON extractions(consolidated, kind, ts DESC)"
+                )
+            with contextlib.suppress(sqlite3.DatabaseError):
+                conn.execute("ANALYZE")
+
+
 def apply_schema(conn: sqlite3.Connection) -> None:
     """Run ``schema.sql`` against ``conn``, then run any pending migrations.
 
@@ -588,7 +634,11 @@ def apply_schema(conn: sqlite3.Connection) -> None:
     if msg_cols and ("source" not in msg_cols or "project_key" not in msg_cols):
         pre_migrate = True
     ext_cols = _table_columns(conn, "extractions")
-    if ext_cols and ("source" not in ext_cols or "project_key" not in ext_cols):
+    if ext_cols and (
+        "source" not in ext_cols
+        or "project_key" not in ext_cols
+        or "hit_count" not in ext_cols  # v6: index references it pre-ALTER
+    ):
         pre_migrate = True
 
     if pre_migrate:
@@ -598,6 +648,7 @@ def apply_schema(conn: sqlite3.Connection) -> None:
         # add (``source``, ``project_key``), so they must precede the script.
         _migrate_to_v4(conn)
         _migrate_to_v5(conn)
+        _migrate_to_v6(conn)
         conn.executescript(sql)
     else:
         conn.executescript(sql)
@@ -605,11 +656,12 @@ def apply_schema(conn: sqlite3.Connection) -> None:
         # already exist, and they catch any partially-upgraded states.
         _migrate_to_v4(conn)
         _migrate_to_v5(conn)
+        _migrate_to_v6(conn)
 
     current = _read_schema_version(conn)
     if current == _CURRENT_SCHEMA_VERSION:
         return
-    if current in ("1", "2", "3", "4"):
+    if current in ("1", "2", "3", "4", "5"):
         # Earlier versions: the executescript above CREATE-IF-NOT-EXISTS'd
         # new tables (v2 metrics) and the migration added v4 columns. The
         # INSERT OR IGNORE in the script left the row at its old value, so

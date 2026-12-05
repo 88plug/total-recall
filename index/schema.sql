@@ -111,6 +111,26 @@ CREATE TABLE IF NOT EXISTS extractions (
     dedup_superseded_by_source TEXT,
     -- v5: worktree-collapsed project root for pooling (see messages.project_key).
     project_key  TEXT,
+    -- v6 memory-dynamics columns (anima-style testing effect + consolidation
+    -- provenance). Fresh installs get them here; pre-v6 DBs get them via
+    -- the ALTER TABLE migration in ``index/db.py::apply_schema``.
+    --
+    -- hit_count / last_hit_ts: retrieval reinforcement. Bumped ONLY by
+    -- model-initiated recall (MCP recall tool), never by hook injections —
+    -- the operator asking about a fact is rehearsal; the system injecting
+    -- context on every prompt is not. Feeds the stability-scaled recency
+    -- factor in ``index/query.py`` and the consolidation decay pass.
+    --
+    -- consolidated: 1 once this row has been folded into a ``gist``
+    -- extraction (NREM-style). Consolidated rows decay faster in the
+    -- weekly pass — their durable knowledge lives in the gist.
+    --
+    -- links: JSON array of source extraction ids (gist -> its sources).
+    -- Future HippoRAG-style traversal seed; written by index/gists.py.
+    hit_count     INTEGER NOT NULL DEFAULT 0,
+    last_hit_ts   INTEGER,
+    consolidated  INTEGER NOT NULL DEFAULT 0,
+    links         TEXT,
     UNIQUE(kind, source_uuid)
 );
 
@@ -214,7 +234,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '5');
+INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '6');
 
 -- Operator-aware extractor tables (v0.13.5).
 -- These are also created on first write by their owning modules' ensure_schema
@@ -285,3 +305,15 @@ CREATE TABLE IF NOT EXISTS goal_stack (
 );
 CREATE INDEX IF NOT EXISTS idx_goals_project_status ON goal_stack(project, status);
 CREATE INDEX IF NOT EXISTS idx_goals_last_progress ON goal_stack(last_progress_ts DESC);
+
+-- v6: versioned narrative operator brief (anima-style self-model, ported).
+-- One row (id=1), rewritten by the weekly consolidate from lived material
+-- only (profile tables + gists + insights). Field rows are what you query;
+-- the brief is what a model consumes at session start.
+CREATE TABLE IF NOT EXISTS operator_brief (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  text       TEXT    NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+  updated_ts INTEGER NOT NULL,
+  sources_json TEXT
+);

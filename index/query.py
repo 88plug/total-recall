@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from index.dynamics import stability_factor
 from index.paths import project_key
 
 log = logging.getLogger(__name__)
@@ -68,6 +69,11 @@ class QueryHit:
     # Additive field — existing callers reading kind/content/score are
     # unaffected; new callers can threshold/display the composite directly.
     composite_score: float = 0.0
+    # v6 memory dynamics. hit_count is how many times a model-initiated
+    # recall surfaced this row (0 on pre-v6 indexes); consolidated marks a
+    # row folded into a gist. Neither affects legacy callers.
+    hit_count: int = 0
+    consolidated: bool = False
 
     def __getitem__(self, key: str) -> Any:
         """Dict-like access for call sites that also accept sqlite3.Row/dict."""
@@ -87,6 +93,8 @@ class QueryHit:
             "context",
             "extraction_id",
             "composite_score",
+            "hit_count",
+            "consolidated",
         )
 
     def __iter__(self):
@@ -208,8 +216,29 @@ _KIND_PRIORITY: dict[str, float] = {
     "domain_fact": 0.6,
     "model_correction": 0.6,
     "away_summary": 0.5,
+    # v6 consolidation kinds (index/gists.py): distilled knowledge sits
+    # above raw facts (it is the compressed, cross-session form of them)
+    # but below standing rules.
+    "gist": 0.7,
+    "insight": 0.65,
 }
 _KIND_PRIORITY_DEFAULT = 0.6
+
+# Weight modes for the composite re-rank (v6, ported from anima's
+# query-type-dependent retrieval weights — cognition.py: answering a direct
+# question is a similarity problem, so relevance must dominate and importance
+# noise must not crowd out the specific fact the caller asked for).
+#
+# "orient" (default) — SessionStart signposts, hook injections, topic
+#   browsing: balanced 0.5 relevance / 0.3 recency / 0.2 kind. What was
+#   this project about, what should I know walking in.
+# "answer" — model-initiated recall (MCP recall tool): relevance-dominant
+#   0.7 / 0.15 / 0.15. The caller asked a specific question; get out of
+#   the way of the BM25/dense signal.
+_WEIGHT_MODES: dict[str, tuple[float, float, float]] = {
+    "orient": (0.5, 0.3, 0.2),
+    "answer": (0.7, 0.15, 0.15),
+}
 
 # Minimum composite-input relevance for a hit to survive (v1.5.0). Real FTS5
 # matches score well above this; the floor only drops broad-OR tail garbage.
@@ -268,16 +297,44 @@ def _recency_factor(ts_epoch: float, now: float) -> float:
     return math.exp(-math.log(2) * age_days / _RECENCY_HALF_LIFE_DAYS)
 
 
-def _composite_score(relevance: float, ts: Any, kind: str, now: float) -> float:
+def _stability_scaled_recency(
+    ts_epoch: float, now: float, hit_count: int, score: float
+) -> float:
+    """Recency with rehearsal-scaled half-life (v6 testing effect).
+
+    The stability factor is anima's: 1 + 0.6*hits + 2.0*confidence
+    (score clamped to [0, 1]) — so even a never-recalled row of decent
+    extractor confidence decays slower than the pre-v6 baseline, and each
+    model-initiated recall multiplies it further. Ported from anima
+    store.py (recall / decay_and_forget); see index/dynamics.py.
+    """
+    age_days = max(0.0, (now - ts_epoch) / _SECONDS_PER_DAY)
+    half_life = _RECENCY_HALF_LIFE_DAYS * stability_factor(hit_count, score)
+    return math.exp(-math.log(2) * age_days / half_life)
+
+
+def _composite_score(
+    relevance: float,
+    ts: Any,
+    kind: str,
+    now: float,
+    hit_count: int = 0,
+    score: float = 0.5,
+    weight_mode: str = "orient",
+) -> float:
     """Blend keyword relevance, recency, and kind priority into a sort key.
 
-    composite = 0.5*relevance + 0.3*recency + 0.2*kind_priority
+    composite = w_rel*relevance + w_rec*recency + w_kind*kind_priority
 
     * ``relevance`` is the normalized BM25+confidence blend from
       :func:`_bm25_to_score` (already in [0, 1]).
-    * recency is :func:`_recency_factor` (90-day half-life) so a fresh signal
-      outranks a stale one at equal relevance.
+    * recency is :func:`_stability_scaled_recency` — a 90-day base
+      half-life whose effective half-life grows with ``hit_count`` and
+      ``score`` (the testing effect). A zero-hit row scores exactly as
+      pre-v6.
     * kind priority lifts standing rules (correction/ban) over facts.
+    * ``weight_mode`` picks the blend (see ``_WEIGHT_MODES``); default is
+      the pre-v6 "orient" blend so existing callers are unchanged.
 
     This runs only on the BM25-shortlist (over-fetched ``limit*5``) so the SQL
     LIMIT no longer truncates high-value-but-moderate-keyword rows before
@@ -289,14 +346,29 @@ def _composite_score(relevance: float, ts: Any, kind: str, now: float) -> float:
         ts_epoch = float(ts)
     else:
         ts_epoch = None
-    rec = _recency_factor(ts_epoch, now) if ts_epoch is not None else 0.5
+    rec = (
+        _stability_scaled_recency(ts_epoch, now, hit_count, score)
+        if ts_epoch is not None
+        else 0.5
+    )
     kp = _KIND_PRIORITY.get(kind, _KIND_PRIORITY_DEFAULT)
-    return 0.5 * float(relevance) + 0.3 * float(rec) + 0.2 * kp
+    w_rel, w_rec, w_kind = _WEIGHT_MODES.get(weight_mode, _WEIGHT_MODES["orient"])
+    return w_rel * float(relevance) + w_rec * float(rec) + w_kind * kp
 
 
 # ---------------------------------------------------------------------------
 # Public queries
 # ---------------------------------------------------------------------------
+
+
+def _strip_v6_columns(sql: str) -> str:
+    """Remove v6-only columns from a SELECT for pre-v6 indexes.
+
+    Only hit_count/consolidated reference the v6 ALTER; strip them and
+    retry (hit_count defaults to 0 / consolidated to False on the
+    hit). Raises nothing itself — the caller retries the stripped SQL.
+    """
+    return sql.replace(", e.hit_count, e.consolidated,", ", ")
 
 
 def search_extractions(
@@ -308,6 +380,7 @@ def search_extractions(
     since: datetime | int | None = None,
     limit: int = 10,
     exact_cwd: bool = False,
+    weight_mode: str = "orient",
 ) -> list[QueryHit]:
     """Search the ``extractions`` table.
 
@@ -315,6 +388,12 @@ def search_extractions(
     by BM25; otherwise rows come back ordered by ``ts DESC`` then ``score
     DESC``. The combined score on returned :class:`QueryHit`s normalizes
     BM25 + stored extractor confidence into ``[0, 1]``.
+
+    weight_mode picks the composite blend (see _WEIGHT_MODES): "orient"
+    (default — hooks, signposts, browsing) or "answer" (model-initiated
+    recall: relevance-dominant). This function NEVER reinforces hits —
+    reinforcement is the caller's explicit choice (index.dynamics.bump_hits,
+    called only by model-initiated paths so hook injections stay free).
     """
     where: list[str] = []
     params: list[Any] = []
@@ -344,7 +423,8 @@ def search_extractions(
     if match:
         sql = """
             SELECT e.id, e.kind, e.content, e.session_id, e.cwd, e.ts,
-                   e.score, e.context_json, bm25(extractions_fts) AS rank
+                   e.score, e.context_json, e.hit_count, e.consolidated,
+                   bm25(extractions_fts) AS rank
               FROM extractions_fts
               JOIN extractions e ON e.id = extractions_fts.rowid
              WHERE extractions_fts MATCH ?
@@ -362,14 +442,23 @@ def search_extractions(
     else:
         sql = (
             "SELECT e.id, e.kind, e.content, e.session_id, e.cwd, e.ts, "
-            "e.score, e.context_json, NULL AS rank FROM extractions e"
+            "e.score, e.context_json, e.hit_count, e.consolidated, "
+            "NULL AS rank FROM extractions e"
         )
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY e.ts DESC, e.score DESC LIMIT ?"
         sql_params = list(params) + [limit]
 
-    cur = conn.execute(sql, sql_params)
+    # v6 dynamics columns are guarded: a pre-v6 index opened without
+    # apply_schema (read-only hook paths) must still answer queries.
+    try:
+        cur = conn.execute(sql, sql_params)
+    except sqlite3.OperationalError as exc:
+        if "hit_count" not in str(exc):
+            raise
+        sql = _strip_v6_columns(sql)
+        cur = conn.execute(sql, sql_params)
     hits: list[QueryHit] = []
     for row in cur.fetchall():
         hits.append(
@@ -382,6 +471,8 @@ def search_extractions(
                 score=_bm25_to_score(row["rank"], row["score"] or 0.5),
                 context=_decode_context(row["context_json"]),
                 extraction_id=int(row["id"]) if row["id"] is not None else 0,
+                hit_count=int(row["hit_count"] or 0),
+                consolidated=bool(row["consolidated"]),
             )
         )
 
@@ -398,7 +489,12 @@ def search_extractions(
     if match and hits:
         now = datetime.now(timezone.utc).timestamp()
         for h in hits:
-            h.composite_score = _composite_score(h.score, h.ts, h.kind, now)
+            h.composite_score = _composite_score(
+                h.score, h.ts, h.kind, now,
+                hit_count=h.hit_count,
+                score=h.score,
+                weight_mode=weight_mode,
+            )
         hits.sort(key=lambda h: h.composite_score, reverse=True)
 
     # Dedup (v1.5.0): the same standing rule is often paraphrased near-

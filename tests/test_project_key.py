@@ -143,14 +143,14 @@ def test_schema_v4_to_v5_migration(tmp_path: Path) -> None:
         ver = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[
             "value"
         ]
-        assert ver == "5"
+        assert ver == "6"  # v6: dynamics + operator_brief
 
         # Idempotent: second apply leaves everything unchanged.
         apply_schema(c)
         ver2 = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[
             "value"
         ]
-        assert ver2 == "5"
+        assert ver2 == "6"  # v6: dynamics + operator_brief
         assert c.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2
         pk_after = c.execute("SELECT project_key FROM messages WHERE text = 'wt row'").fetchone()[
             "project_key"

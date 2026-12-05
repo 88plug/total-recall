@@ -298,12 +298,12 @@ def test_schema_v3_to_v4_migration(tmp_path: Path) -> None:
         assert row["source"] == "claude_code"
         # Version is now v4.
         ver = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert ver["value"] == "5"
+        assert ver["value"] == "6"  # v6: dynamics + operator_brief
 
         # Re-applying must be a no-op.
         apply_schema(c)
         ver2 = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert ver2["value"] == "5"
+        assert ver2["value"] == "6"  # v6: dynamics + operator_brief
         # Row count unchanged.
         assert c.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
     finally:

@@ -156,7 +156,7 @@ def test_apply_schema_is_idempotent(tmp_path: Path) -> None:
     # And the schema_version row exists exactly once.
     rows = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchall()
     assert len(rows) == 1
-    assert rows[0]["value"] == "5"
+    assert rows[0]["value"] == "6"  # schema v6 (dynamics + operator_brief)
     c.close()
 
 
@@ -821,7 +821,7 @@ def test_schema_v2_creates_turns_compactions_ingest_runs(tmp_path: Path) -> None
         for tbl in ("turns", "compactions", "ingest_runs"):
             assert _table_exists(c, tbl), f"missing table: {tbl}"
         ver = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert ver is not None and ver["value"] == "5"
+        assert ver is not None and ver["value"] == "6"
     finally:
         c.close()
 
@@ -848,7 +848,13 @@ def test_schema_migration_v1_to_v2(tmp_path: Path) -> None:
         for tbl in ("turns", "compactions", "ingest_runs"):
             assert _table_exists(c, tbl), f"migration failed to create: {tbl}"
         ver = c.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert ver is not None and ver["value"] == "5"
+        assert ver is not None and ver["value"] == "6"
+        # v6 migration added the dynamics columns to the migrated extractions.
+        v6_cols = {
+            r[1] if not isinstance(r, sqlite3.Row) else r["name"]
+            for r in c.execute("PRAGMA table_info(extractions)").fetchall()
+        }
+        assert "hit_count" in v6_cols and "consolidated" in v6_cols and "links" in v6_cols
     finally:
         c.close()
 
