@@ -8,7 +8,7 @@
 
 ## Install the MCP server
 
-1. Install total-recall and make sure `python -m mcp_server` resolves (the example uses the in-tree module name; `total-recall mcp` works equivalently if the console script is on `$PATH`).
+1. Install total-recall and make sure `python -m mcp_server` resolves (the example uses the in-tree module name; `total-recall-mcp` works equivalently if the console script is on `$PATH`).
 
    ```bash
    pip install total-recall

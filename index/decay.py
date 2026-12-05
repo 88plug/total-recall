@@ -14,6 +14,7 @@ research notes (§5.2, §5.3). See the docstrings for worked examples.
 
 from __future__ import annotations
 
+import contextlib
 import math
 
 __all__ = [
@@ -141,12 +142,10 @@ def resolve_conflict(old: dict, new: dict) -> tuple[str, dict]:
         # judge can take below — anima phase-0 port, applied at the
         # resolution boundary so every writer inherits it.
         if "confidence" in new and new.get("confidence") is not None:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 new["confidence"] = apply_source_floor(
                     float(new["confidence"]), new.get("source_kind")
                 )
-            except (TypeError, ValueError):
-                pass
         return "supersede", new
 
     # Defensive fallthrough; rules above are exhaustive given the count/quality

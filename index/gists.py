@@ -45,7 +45,6 @@ log = logging.getLogger(__name__)
 __all__ = [
     "GIST_KIND",
     "INSIGHT_KIND",
-    "CLUSTER_K",
     "consolidate_gists",
     "reflect",
     "build_operator_brief",
@@ -58,7 +57,13 @@ INSIGHT_KIND = "insight"
 # per-session facts whose durable form a gist compresses. Standing rules
 # (correction/ban/self_correction) and away summaries are already their own
 # durable form; gists/insights never re-cluster.
-CLUSTER_SOURCE_KINDS = ("decision", "domain_fact", "progress", "model_correction", "truth_assertion")
+CLUSTER_SOURCE_KINDS = (
+    "decision",
+    "domain_fact",
+    "progress",
+    "model_correction",
+    "truth_assertion",
+)
 
 # Token-overlap Jaccard threshold for same-project clustering. Exact-content
 # duplicates never reach here (dedup-to-reinforce already folded them at
@@ -191,11 +196,14 @@ def _cluster(rows: list[sqlite3.Row]) -> list[list[sqlite3.Row]]:
     return clusters
 
 
-_DISTILL_SYSTEM = """You consolidate memories for an engineering memory system. Given several raw facts extracted from past coding sessions of the same operator, distill the durable knowledge: what should be kept long-term?
+_DISTILL_SYSTEM = """You consolidate memories for an engineering memory system. Given
+several raw facts extracted from past coding sessions of the same operator,
+distill the durable knowledge: what should be kept long-term?
 
 Rules:
 - One fact per line, plain declarative sentences, no fluff.
-- Attribution stays with the operator: write "the operator prefers X" or "the operator chose X", never "I prefer X".
+- Attribution stays with the operator: write "the operator prefers X" or
+  "the operator chose X", never "I prefer X".
 - At most {max_gists} lines. If nothing is worth keeping, return an empty list.
 Respond as JSON: {{"gists": ["...", "..."]}}"""
 
@@ -333,7 +341,10 @@ def consolidate_gists(
 # ---------------------------------------------------------------------------
 
 
-_REFLECT_SYSTEM = """You are the reflective faculty of an engineering memory system spanning every project of one operator. Given recent significant facts from multiple sessions, produce 1-3 higher-level insights: patterns, abandoned approaches, preference shifts, or open questions that no single session could see.
+_REFLECT_SYSTEM = """You are the reflective faculty of an engineering memory system
+spanning every project of one operator. Given recent significant facts from
+multiple sessions, produce 1-3 higher-level insights: patterns, abandoned
+approaches, preference shifts, or open questions that no single session could see.
 
 Rules:
 - First person is wrong here: these are observations ABOUT the operator and their work, not by them.
@@ -357,7 +368,7 @@ def reflect(
     now = _now() if now_ts is None else int(now_ts)
 
     rows = conn.execute(
-        f"""
+        """
         SELECT id, kind, content, score, ts FROM extractions
          WHERE kind NOT IN (?, ?)
            AND dedup_superseded_by_source IS NULL
@@ -449,7 +460,7 @@ def build_operator_brief(
     polish when the client is available; the deterministic text is the
     fallback and the stored form either way. Returns the brief text.
     """
-    from index.dynamics import get_operator_brief, set_operator_brief
+    from index.dynamics import set_operator_brief
 
     lines: list[str] = []
     sections: list[str] = []
@@ -467,7 +478,7 @@ def build_operator_brief(
         profile = get_profile(conn)
     except Exception:  # noqa: BLE001
         profile = {}
-    for key in sorted(k for k in profile.keys() if not k.startswith("_")):
+    for key in sorted(k for k in profile if not k.startswith("_")):
         value = profile.get(key)
         conf = (profile.get("_confidence") or {}).get(key, 0.5)
         if value is None or conf < 0.4:
@@ -513,12 +524,13 @@ def build_operator_brief(
     text = deterministic
     if llm is not None and getattr(llm, "available", False):
         try:
-            polished = llm.generate_json(
+            out = llm.generate_json(
                 "You maintain the operator brief of an engineering memory system."
                 " Rewrite the material below as a tight first-person-of-the-system brief"
                 ' about the operator ("the operator ...", never "I ..."). At most'
                 f" {BRIEF_MAX_WORDS} words. Keep every fact; drop fluff. Respond as"
-                ' JSON: {"brief": "..."}. Material:\n' + deterministic,
+                ' JSON: {"brief": "..."}.',
+                "Material:\n" + deterministic,
                 schema={
                     "type": "object",
                     "properties": {"brief": {"type": "string"}},
@@ -535,5 +547,7 @@ def build_operator_brief(
     words = text.split()
     if len(words) > BRIEF_MAX_WORDS:
         text = " ".join(words[:BRIEF_MAX_WORDS])
-    set_operator_brief(conn, text, sources=["operator_profile", "standing_decisions", "goal_stack", "gists"])
+    set_operator_brief(
+        conn, text, sources=["operator_profile", "standing_decisions", "goal_stack", "gists"]
+    )
     return text

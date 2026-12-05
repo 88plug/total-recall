@@ -65,9 +65,11 @@ from mcp_server.bounds import (  # noqa: E402,F401
 )
 from mcp_server.bounds import (  # noqa: E402,F401
     bound_response as _bound_response,
-    bound_text_fields as _bound_text_fields,
 )
 from mcp_server.bounds import bound_text_fields as _bound_hit_text  # noqa: E402,F401
+from mcp_server.bounds import (  # noqa: E402,F401
+    bound_text_fields as _bound_text_fields,
+)
 from mcp_server.bounds import clamp_limit as _clamp_limit  # noqa: E402,F401
 
 # ---------------------------------------------------------------------------

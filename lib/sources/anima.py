@@ -39,7 +39,6 @@ The runtime dir resolution mirrors anima's ``config.load``: the
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
@@ -116,10 +115,7 @@ class AnimaSource(SessionSource):
 
     def is_available(self) -> bool:
         """True iff any anima journal exists under a candidate runtime dir."""
-        for root in self.roots:
-            if any(_journals_in(root)):
-                return True
-        return False
+        return any(any(_journals_in(root)) for root in self.roots)
 
     def discover_sessions(self) -> Iterator[SessionFile]:
         seen: set[str] = set()
@@ -151,7 +147,7 @@ class AnimaSource(SessionSource):
         rather than raising — an append-only journal can end mid-write.
         """
         try:
-            fh = open(session.path, "r", encoding="utf-8")
+            fh = open(session.path, encoding="utf-8")  # noqa: SIM115
         except OSError as exc:
             log.warning("anima iter %s: cannot open: %s", session.path, exc)
             return

@@ -56,8 +56,10 @@ to close that class of gap.
   clone), where `hooks/lib/` is fully present and tracked. The wheel is only the
   `pip install total-recall` CLI path, which never runs hooks. No fix needed.
 
-## Future hardening (not defects — nice-to-have)
+## Future hardening
 
-- A static linter over `commands/*.md` + `skills/*/SKILL.md` asserting every
-  referenced file path exists and every CLI flag/subcommand is real, so doc↔code
-  drift fails CI automatically.
+- ✅ Static doc linter shipped (`tests/test_doc_drift.py`): markdown link
+  targets, backticked `total-recall <subcommand>` references, and backticked
+  `--flags` in commands are pinned to the real click tree, so doc↔code drift
+  fails CI. Its first run caught a real drift (docs/install/cursor.md
+  referencing the nonexistent `total-recall mcp` script).

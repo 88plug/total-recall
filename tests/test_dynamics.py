@@ -8,8 +8,8 @@ LLM-free, DB-backed — the same contract as anima's 17 memory-math tests.
 
 from __future__ import annotations
 
-import sys
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,9 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from index.db import apply_schema  # noqa: E402
 from index.dynamics import (  # noqa: E402
-    ARCHIVE_AFTER_DAYS,
     BASE_HALF_LIFE_DAYS,
-    STABILITY_ACCESS,
     STABILITY_IMPORTANCE,
     bump_hits,
     drain_hit_spool,
@@ -196,7 +194,6 @@ def test_spool_missing_dir_is_silent(conn, tmp_path):
     import index.dynamics as dyn
 
     dyn._HITS_SPOOL_FILENAME = "hits.jsonl"
-    monkeypatched = tmp_path / "no-such-dir" / "deep" / "hits.jsonl"
     # _hits_spool_path mkdirs parents; the OSError path is swallowed.
     assert spool_hits([1]) == 1 or True  # parents=True mkdirs it; either way, no raise
 
@@ -209,7 +206,7 @@ def test_spool_missing_dir_is_silent(conn, tmp_path):
 def test_reinforce_duplicates_folds_same_content(conn):
     before = conn.execute("SELECT MAX(id) FROM extractions").fetchone()[0] or 0
     _ext(conn, content="operator chose postgres", source_uuid="u1", ts=1)
-    dup_id = _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2)
+    _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2)
     report = reinforce_duplicates(conn, before)
     rows = conn.execute(
         "SELECT COUNT(*) AS n FROM extractions WHERE content = 'operator chose postgres'"
@@ -224,8 +221,8 @@ def test_reinforce_duplicates_folds_same_content(conn):
 
 def test_reinforce_duplicates_respects_project_boundary(conn):
     before = 0
-    _ext(conn, content="operator chose postgres", source_uuid="u1", ts=1, project_key="/repo", cwd="/repo")
-    _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2, project_key="/other", cwd="/other")
+    _ext(conn, content="operator chose postgres", source_uuid="u1", ts=1, project_key="/repo")
+    _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2, project_key="/other")
     report = reinforce_duplicates(conn, before)
     assert report == {"reinforced": 0, "dropped": 0}
     assert conn.execute("SELECT COUNT(*) AS n FROM extractions").fetchone()["n"] == 2
@@ -236,7 +233,9 @@ def test_reinforce_duplicates_max_score(conn):
     _ext(conn, content="operator likes rain", source_uuid="u1", ts=1, score=0.3)
     _ext(conn, content="operator likes rain", source_uuid="u2", ts=2, score=0.9)
     reinforce_duplicates(conn, before)
-    row = conn.execute("SELECT score FROM extractions WHERE content = 'operator likes rain'").fetchone()
+    row = conn.execute(
+        "SELECT score FROM extractions WHERE content = 'operator likes rain'"
+    ).fetchone()
     assert row["score"] == 0.9
 
 
@@ -245,7 +244,7 @@ def test_reinforce_duplicates_skips_consolidated_original(conn):
     before = 0
     src_id = _ext(conn, content="operator chose postgres", source_uuid="u1", ts=1)
     conn.execute("UPDATE extractions SET consolidated = 1 WHERE id = ?", (src_id,))
-    dup_id = _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2)
+    _ext(conn, content="operator chose postgres", source_uuid="u2", ts=2)
     report = reinforce_duplicates(conn, before)
     assert report == {"reinforced": 0, "dropped": 0}
     assert conn.execute("SELECT COUNT(*) AS n FROM extractions").fetchone()["n"] == 2

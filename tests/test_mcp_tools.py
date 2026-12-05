@@ -89,7 +89,9 @@ def fake_index_query(monkeypatch: pytest.MonkeyPatch):
 
     fake = types.ModuleType("index.query")
 
-    def search_extractions(conn, query=None, cwd=None, kind=None, limit=10, session_id=None, weight_mode="orient"):  # noqa: ANN001
+    def search_extractions(  # noqa: ANN001
+        conn, query=None, cwd=None, kind=None, limit=10, session_id=None, weight_mode="orient"
+    ):
         sql = "SELECT * FROM extractions WHERE 1=1"
         params: list = []
         if cwd:

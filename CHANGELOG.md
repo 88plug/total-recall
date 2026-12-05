@@ -3,6 +3,21 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Fixed — plus pass (claude/total-recall-plus)
+
+- **Brief polish was silently dead** (`index/gists.py`): `build_operator_brief`'s LLM path passed one positional to `generate_json(system, user, ...)` (TypeError) and then read an undefined `out` (NameError); both were swallowed by the broad fallback `except`, so every polish attempt silently returned the deterministic brief. The call now matches the distill/reflect shape (system + user) and uses the returned dict; three regression tests cover polish-used / thin-text-rejected / LLM-error-survives.
+- 45 ruff errors in the dynamics/gists/anima import (undefined names in `__all__` and a test fixture, an unused-variable NameError-shadow path, SIM/E501/UP015 style) — repo-wide ruff is clean again.
+- Doc drift caught by the new linter on its first run: `docs/install/cursor.md` referenced a nonexistent `total-recall mcp` console script (the real sibling is `total-recall-mcp`).
+
+### Added — plus pass
+
+- `tests/test_doc_drift.py` (the KNOWN_ISSUES "future hardening" item): every markdown link target in README/CLAUDE/docs/commands/skills resolves to a real file; every backticked `total-recall <sub>...` walks the registered click tree (leaf-command arguments excluded); every backticked `--flag` in commands/*.md exists on some registered command. Doc<->code drift now fails CI instead of shipping.
+
+### Dependencies
+
+- mcp 2.0.0 -> 2.3.0, click 8.4.1 -> 8.5.1 (lock refresh; full suite + stdio MCP boot verified on 2.3.0).
+- GitHub Actions: upload-artifact 7.0.2, download-artifact 8.0.2, deploy-pages 5.0.1, action-gh-release 3.0.3 (closes open dependabot PRs #14, #15, #21, #22).
+
 ### Added — v6 memory dynamics (anima port)
 
 Schema v6. `extractions` gains `hit_count`, `last_hit_ts`, `consolidated`, `links`; new `operator_brief` table. The migration is idempotent and preserves all rows (verified against a live 669-row index).

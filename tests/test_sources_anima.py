@@ -40,12 +40,17 @@ def test_roundtrip_mapping(tmp_path: Path) -> None:
     _write_journal(
         runtime / "journal.jsonl",
         [
-            {"ts": now - 60, "kind": "percept", "source": "user", "text": "what did we decide about the deploy pipeline?"},
-            {"ts": now - 50, "kind": "thought", "text": "the operator asked about the deploy pipeline", "focus": "deploy"},
-            {"ts": now - 40, "kind": "say", "text": "We chose blue-green for prod.", "from": "Anima"},
+            {"ts": now - 60, "kind": "percept", "source": "user",
+             "text": "what did we decide about the deploy pipeline?"},
+            {"ts": now - 50, "kind": "thought",
+             "text": "the operator asked about the deploy pipeline", "focus": "deploy"},
+            {"ts": now - 40, "kind": "say", "text": "We chose blue-green for prod.",
+             "from": "Anima"},
             {"ts": now - 30, "kind": "remember", "text": "Operator's cat is named Miso."},
-            {"ts": now - 20, "kind": "percept", "source": "watch", "text": "file tea-notes.txt appeared"},
-            {"ts": now - 10, "kind": "dream", "dream": "Heavy rain whispered the deploy pipeline into a tapestry"},
+            {"ts": now - 20, "kind": "percept", "source": "watch",
+             "text": "file tea-notes.txt appeared"},
+            {"ts": now - 10, "kind": "dream",
+             "dream": "Heavy rain whispered the deploy pipeline into a tapestry"},
             {"ts": now - 5, "kind": "sleep.end", "fatigue": 0, "consolidated": 2},
             {"ts": now - 1, "kind": "control", "text": "sleep"},
         ],
@@ -93,9 +98,7 @@ def test_iter_records_resumes_from_offset(tmp_path: Path) -> None:
     assert len(all_recs) == 3
     # Resume after the second record: exactly one remains.
     offset_after_two = None
-    count = 0
-    for offset, _ in src.iter_records(session):
-        count += 1
+    for count, (offset, _) in enumerate(src.iter_records(session), start=1):
         if count == 2:
             offset_after_two = offset
     tail = [rec for _, rec in src.iter_records(session, start_offset=offset_after_two)]

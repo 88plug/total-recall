@@ -32,6 +32,7 @@ anima's 17 LLM-free memory-math tests.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -316,7 +317,7 @@ def drain_hit_spool(conn: sqlite3.Connection, *, max_entries: int = 10000) -> in
         return 0
     lines: list[int] = []
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
@@ -332,17 +333,15 @@ def drain_hit_spool(conn: sqlite3.Connection, *, max_entries: int = 10000) -> in
     if not lines:
         # Empty spool: still truncate so a crashed writer between append
         # and drain doesn't loop an empty file forever.
-        try:
+        with contextlib.suppress(OSError):
             path.write_text("")
-        except OSError:
-            pass
         return 0
     applied = bump_hits(conn, lines)
     # Rewrite the spool minus exactly the first len(lines) parsable ints
     # (a concurrent append between the read above and this write is
     # preserved; corrupt lines are dropped).
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             all_lines = [ln.strip() for ln in fh if ln.strip()]
     except OSError:
         return applied
@@ -384,7 +383,9 @@ def get_operator_brief(conn: sqlite3.Connection) -> dict[str, Any] | None:
     try:
         text, version, updated_ts, sources_json = row[0], row[1], row[2], row[3]
     except (IndexError, KeyError):
-        text, version, updated_ts, sources_json = row["text"], row["version"], row["updated_ts"], row["sources_json"]
+        text, version, updated_ts, sources_json = (
+            row["text"], row["version"], row["updated_ts"], row["sources_json"]
+        )
     try:
         sources = json.loads(sources_json) if sources_json else []
     except (TypeError, ValueError, json.JSONDecodeError):

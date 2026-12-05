@@ -20,7 +20,6 @@ from index.db import apply_schema  # noqa: E402
 from index.dynamics import get_operator_brief, set_operator_brief  # noqa: E402
 from index.gists import (  # noqa: E402
     CLUSTER_SOURCE_KINDS,
-    MIN_CLUSTER,
     build_operator_brief,
     consolidate_gists,
     reflect,
@@ -28,7 +27,7 @@ from index.gists import (  # noqa: E402
 
 
 @pytest.fixture()
-def conn(tmp_path: Path) -> sqlite3.Connection:
+def conn(tmp_path: Path):
     import sqlite3
 
     c = sqlite3.connect(str(tmp_path / "index.db"))
@@ -57,7 +56,8 @@ def test_cluster_source_kinds_exclude_gists():
 def test_consolidate_clusters_paraphrases_same_project(conn):
     _ext(conn, "decision", "operator chose postgres for the session index", "u1")
     _ext(conn, "decision", "operator chose Postgres for the session-index", "u2")
-    _ext(conn, "decision", "operator chose postgres for the session index", "u3")  # exact dup, other uuid
+    # exact dup, other uuid
+    _ext(conn, "decision", "operator chose postgres for the session index", "u3")
     report = consolidate_gists(conn, llm=None)
     # The paraphrase cluster (u1/u2) distilled into one heuristic gist; u3
     # is an exact-content duplicate of u1 — MIN_CLUSTER=2 clustering by token
@@ -85,7 +85,8 @@ def test_consolidate_respects_project_boundary(conn):
     report = consolidate_gists(conn, llm=None)
     # Same content, different projects: no cluster (project_key differs).
     assert report["clusters"] == 0
-    assert conn.execute("SELECT COUNT(*) AS n FROM extractions WHERE kind='gist'").fetchone()["n"] == 0
+    n = conn.execute("SELECT COUNT(*) AS n FROM extractions WHERE kind='gist'").fetchone()["n"]
+    assert n == 0
 
 
 def test_consolidate_is_idempotent(conn):
@@ -151,3 +152,69 @@ def test_operator_brief_reads_profile_tables(conn):
     text = build_operator_brief(conn, llm=None)
     assert "blue-green" in text
     assert "deploy pipeline" in text
+
+
+# ---------------------------------------------------------------------------
+# Brief polish (LLM path) — regression: the polish call used to pass one
+# positional to generate_json(system, user, ...) and then read an
+# undefined `out`; both raised inside the broad except and silently
+# fell back to the deterministic brief on every consolidate.
+# ---------------------------------------------------------------------------
+
+
+class _PolishLLM:
+    """Fake LLM: available, and generate_json returns a canned brief."""
+
+    available = True
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls: list[dict] = []
+
+    def generate_json(self, system, user, schema=None, temperature=None, num_predict=0):
+        self.calls.append({"system": system, "user": user, "schema": schema})
+        return self.payload
+
+
+def test_operator_brief_polish_uses_llm_text(conn):
+    _ext(conn, "decision", "operator chose postgres for the session index", "u1")
+    _ext(conn, "decision", "operator chose Postgres for the session-index", "u2")
+    consolidate_gists(conn, llm=None)
+    polished = (
+        "The operator runs a single-postgres engineering memory index and "
+        "prefers consolidated durable knowledge over raw per-session rows."
+    )
+    llm = _PolishLLM({"brief": polished})
+    text = build_operator_brief(conn, llm=llm)
+    assert text == polished
+    # The call must match the client's signature: system AND user positionals.
+    assert llm.calls and "system" in llm.calls[0] and "user" in llm.calls[0]
+    assert "postgres" in llm.calls[0]["user"].lower()
+    stored = get_operator_brief(conn)
+    assert stored is not None and stored["text"] == polished
+
+
+def test_operator_brief_polish_rejects_thin_llm_text(conn):
+    _ext(conn, "decision", "operator chose postgres for the session index", "u1")
+    _ext(conn, "decision", "operator chose Postgres for the session-index", "u2")
+    consolidate_gists(conn, llm=None)
+    # Too short (<40 chars) -> rejected, deterministic brief kept.
+    llm = _PolishLLM({"brief": "no"})
+    text = build_operator_brief(conn, llm=llm)
+    assert "postgres" in text.lower()
+    assert text != "no"
+
+
+def test_operator_brief_polish_survives_llm_error(conn):
+    _ext(conn, "decision", "operator chose postgres for the session index", "u1")
+    _ext(conn, "decision", "operator chose Postgres for the session-index", "u2")
+    consolidate_gists(conn, llm=None)
+
+    class _Boom:
+        available = True
+
+        def generate_json(self, *a, **k):
+            raise RuntimeError("model down")
+
+    text = build_operator_brief(conn, llm=_Boom())
+    assert "postgres" in text.lower()
