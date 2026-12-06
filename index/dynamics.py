@@ -415,4 +415,9 @@ def set_operator_brief(
         """,
         (text, version, now, json.dumps(sources or [])),
     )
+    # Durably persist: with a default-isolation caller (e.g. the raw
+    # connections in cmd_consolidate), the INSERT sits in an implicit
+    # transaction that close() would roll back. commit() is a no-op on
+    # autocommit connections, so this is safe for every caller.
+    conn.commit()
     return version

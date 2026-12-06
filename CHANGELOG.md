@@ -3,6 +3,25 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Fixed — live-index verification pass (found by running the real pipeline)
+
+- **Lost write: the operator brief never persisted from `consolidate`.**
+  `cmd_consolidate._open_conn` used default sqlite isolation, so
+  `set_operator_brief`'s INSERT sat in an implicit transaction that
+  `_bc.close()` rolled back — the summary printed `changed: 1` while the
+  table stayed empty (verified on the live 669-row index). Fixed at both
+  ends: `_open_conn` now uses `isolation_level=None` (matching
+  `index.db.connect`), and `set_operator_brief` commits explicitly (no-op
+  on autocommit connections). Class swept: every other raw
+  `sqlite3.connect` outside index/db.py is read-only, SELECT-only, or
+  explicitly committed.
+- **Duplicate gists across clusters.** Two clusters whose heuristic fallback
+  lifted identical source text both inserted (different source ids defeat the
+  source_uuid UNIQUE; only `reflect()` had a content echo guard).
+  `consolidate_gists` now skips a gist whose token jaccard vs any existing
+  gist (this pass included) is >= 0.85 — same rule as reflection. Deduped
+  the live index (deleted echo gist 672).
+
 ### Fixed — plus pass (claude/total-recall-plus)
 
 - **Brief polish was silently dead** (`index/gists.py`): `build_operator_brief`'s LLM path passed one positional to `generate_json(system, user, ...)` (TypeError) and then read an undefined `out` (NameError); both were swallowed by the broad fallback `except`, so every polish attempt silently returned the deterministic brief. The call now matches the distill/reflect shape (system + user) and uses the returned dict; three regression tests cover polish-used / thin-text-rejected / LLM-error-survives.

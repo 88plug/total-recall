@@ -65,7 +65,28 @@ real drift on its first run: `docs/install/cursor.md` referenced a nonexistent
   skips are environmental, pre-existing
 - MCP server boots and answers a real stdio `initialize` on mcp 2.3.0
 
+## Live verification pass (the fixes the suite could not catch)
+
+Ran the real pipeline against the live 669-row index after the commit — which
+the unit suite never touches. Two bugs surfaced that only exist at the
+read-write connection layer:
+
+- **Lost brief write** — `cmd_consolidate._open_conn` (default isolation) +
+  `set_operator_brief` (no commit) = INSERT rolled back on close. The
+  consolidate summary reported `changed: 1` while `operator_brief` stayed
+  empty. Fixed both ends; regression test uses a default-isolation connection.
+- **Duplicate gists** — heuristic fallback lifted identical text from two
+  clusters with different source ids; the source_uuid UNIQUE did not collide
+  and gists had no content echo guard. Added the same jaccard>=0.85 guard
+  `reflect()` uses, seeding it with existing gists and growing it per insert.
+
+The live index was migrated v5 -> v6 (669 rows preserved, backup at
+/tmp/opencode/index.db.pre-v6-backup), healed (1 dup gist removed), and the
+first two consolidates ran clean: 3 gist clusters, operator brief v2 readable
+through the running MCP server (`totalrecall.get_operator_brief`).
+
 ## Commits
 
 - `3289268` wip: anima-dynamics import from prior session (preserved verbatim)
-- `23b49ff` total-recall-plus: 1 bug class + doc linter + deps (this pass)
+- `23b49ff` total-recall-plus: 1 bug class + doc linter + deps (first pass)
+- (this pass) fix lost brief write + duplicate gists, with regression tests

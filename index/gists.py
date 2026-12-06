@@ -279,10 +279,23 @@ def consolidate_gists(
         ts = max((r["ts"] or now) for r in cluster)
         session_id = str(cluster[0]["session_id"] or "")
         project = cluster[0]["project_key"] or cluster[0]["cwd"] or ""
+        # Echo guard (same rule as reflect): two clusters can distill to the
+        # same text — e.g. duplicate content under different source ids, where
+        # the source_uuid UNIQUE key does not collide. Skip a gist that
+        # restates an existing one (exact or jaccard >= 0.85).
+        existing_gists = [
+            _tokens(r["content"])
+            for r in conn.execute(
+                "SELECT content FROM extractions WHERE kind = ?", (GIST_KIND,)
+            ).fetchall()
+        ]
         gists = _distill_cluster(cluster, llm)
         heuristic = llm is None or not getattr(llm, "available", True)
         wrote = 0
         for g in gists:
+            gtoks = _tokens(g)
+            if any(_jaccard(gtoks, eg) >= 0.85 for eg in existing_gists):
+                continue
             try:
                 cur = conn.execute(
                     """
@@ -314,6 +327,7 @@ def consolidate_gists(
                 if cur.rowcount:
                     report["gists"] += 1
                     wrote += 1
+                    existing_gists.append(gtoks)
                     if heuristic:
                         report["heuristic"] += 1
             except sqlite3.Error as exc:

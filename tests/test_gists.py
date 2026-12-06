@@ -218,3 +218,51 @@ def test_operator_brief_polish_survives_llm_error(conn):
 
     text = build_operator_brief(conn, llm=_Boom())
     assert "postgres" in text.lower()
+
+
+def test_consolidate_dedupes_identical_text_across_clusters(conn):
+    """Two clusters whose heuristic fallback lifts identical source text
+    (duplicate content under different source ids / uuids) must yield ONE
+    gist, not two. Live index hit this: gists 671/672 were byte-identical
+    because the source_uuid UNIQUE key did not collide and no content-level
+    echo guard existed."""
+    _ext(conn, "decision", "no looking down you can see where two long bars meet", "u1")
+    _ext(conn, "decision", "no looking down you can see where two long bars meet", "u2")
+    _ext(conn, "decision", "No looking down: you can see where two long bars meet.", "u3")
+    _ext(conn, "decision", "no looking down you can see where two long bars meet", "u4")
+    _ext(conn, "decision", "No looking down: you can see where two long bars meet.", "u5")
+    consolidate_gists(conn, llm=None)
+    rows = conn.execute(
+        "SELECT content FROM extractions WHERE kind='gist'"
+    ).fetchall()
+    contents = [r["content"] for r in rows]
+    assert len(contents) == len(set(contents)), f"duplicate gists: {contents}"
+    assert len(contents) >= 1
+
+
+def test_set_operator_brief_survives_default_isolation_connection(tmp_path):
+    """Regression (lost write): cmd_consolidate._open_conn used default
+    isolation, so set_operator_brief's INSERT sat in an uncommitted
+    transaction and _bc.close() rolled it back — the consolidate summary
+    reported version 1 but the table stayed empty. A default-isolation
+    connection (the _open_conn shape) must persist the write."""
+    import sqlite3
+
+    from index.db import apply_schema
+    from index.dynamics import set_operator_brief
+
+    c = sqlite3.connect(str(tmp_path / "iso.db"))  # default isolation, no autocommit
+    c.row_factory = sqlite3.Row
+    apply_schema(c)
+    try:
+        v = set_operator_brief(c, "brief text one")
+    finally:
+        c.close()  # pre-fix: rollback discarded the write
+    c2 = sqlite3.connect(str(tmp_path / "iso.db"))
+    c2.row_factory = sqlite3.Row
+    try:
+        row = c2.execute("SELECT text, version FROM operator_brief").fetchone()
+    finally:
+        c2.close()
+    assert row is not None, "set_operator_brief write was lost on connection close"
+    assert row["text"] == "brief text one" and row["version"] == v == 1

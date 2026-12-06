@@ -74,7 +74,11 @@ def _try_import(modname: str) -> Any:
 def _open_conn(db_path: Path) -> sqlite3.Connection | None:
     if not db_path.exists():
         return None
-    conn = sqlite3.connect(str(db_path))
+    # isolation_level=None (autocommit) to match index.db.connect: the main
+    # consolidate transaction uses explicit BEGIN/COMMIT (unaffected), but the
+    # post-transaction operator-brief write on this connection must persist
+    # on close. Default isolation rolls it back silently.
+    conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     return conn
 
