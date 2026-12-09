@@ -3,6 +3,54 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+### Fixed — operator profile contamination (v3 rules; found by re-mining the live 669-row index)
+
+Every field shipped wrong in the live profile, traced to its extraction
+rule, and fixed with a regression test per live bug:
+
+- **banned_providers ["milk","th","during","cors"]** — the ban regex
+  mined any record type. "milk" came from an assistant Jura-coffee
+  research table, "bash" hit 72x in the harness system preamble (stopped
+  only by stoplist luck), "th"/"during" are function words. Now
+  user-voice only (role-gated stream), plus function words in _NOISE_TOKENS.
+  Live value is now ["spray"] (a real BMW owner-manual ban).
+- **email_primary contain@containerstore.com** — scraped vendor addresses
+  beat the operator's own mail on raw frequency. Emails now rank by
+  identity corroboration (explicit git-identity names, handles, github
+  users; non-noise free-name tokens), and a git `identity: Name <email>`
+  trailer is a first-person declaration that outranks frequency. Live
+  value: andrew@88plug.com (declared in git output), conf 1.0.
+- **name "Cruise Plan" / "Subscription Info" / "Info Problems"** —
+  product-noun suffixes (Plan, Info, ...) plus: with a known email, an
+  uncorroborated free-text name falls back to the email local part
+  ("Las Vegas" 1687x from shopping research can't be the operator when
+  the git identity is in the corpus). Live value: Andrew Mello (from
+  `identity: Andrew Mello <andrew@88plug.com>`, newly captured).
+- **github_user "openwrt" / handle "paperclipai"** — paperclipai
+  corroborated itself via gh_tokens (handle mined from the same
+  github.com URLs being ranked). github_user now corroborates against
+  email+name tokens only. Live value: 88plug (117x, the operator's
+  actual repo).
+- **org "example" / a whole devin-instructions sentence** — org-field
+  captures reject placeholder values, function-word sentences, and
+  >4-word values; org-from-email is harvested only from the top-ranked
+  email (the operator's own domain), not every address on a page.
+- **example.test fixture emails in emails_alt** — reserved domains
+  (example.test/invalid/localhost/test) and version coordinates
+  (brace-expansion@5.0.9.patch, digit-leading domain labels) rejected.
+- **machines "512-bit"** — hostnames never start with a digit (WPA key
+  size from router research).
+- **@mention-in-email handles** — "contain@containerstore.com" no
+  longer counts as handle "containerstore" (domain-continuation check).
+- **tentative/circular corroboration** — the garbage email corroborated
+  the garbage name which corroborated the email back; free-name tokens
+  now filter through _NOISE_TOKENS ("info" is generic) before they can
+  corroborate an email.
+
+_PROFILE_RULES_VERSION bumped 2 -> 3: existing indexes re-mine on the
+next ingest. The live index was force-remined (profile before -> after
+in the commit message); the operator brief rebuilt (v4).
+
 ### Fixed — live-index verification pass (found by running the real pipeline)
 
 - **Lost write: the operator brief never persisted from `consolidate`.**

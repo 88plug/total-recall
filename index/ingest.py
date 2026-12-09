@@ -984,7 +984,9 @@ def backfill_structured(conn: sqlite3.Connection, *, force: bool = False) -> boo
 # Bump when the operator-profile extraction *rules* change, so an index
 # built under the old rules re-mines itself instead of serving stale values.
 # v2: identity corroboration + hostname/product shape rules.
-_PROFILE_RULES_VERSION = 2
+# v3: role-gated banned providers, email identity corroboration + reserved
+#     domains, org placeholders, digit-leading hostnames, Plan-suffix names.
+_PROFILE_RULES_VERSION = 3
 _PROFILE_REMINE_FLAG = "operator_profile_rules_version"
 
 
@@ -1046,11 +1048,13 @@ def remine_profile(conn: sqlite3.Connection, *, force: bool = False) -> bool:
     try:
         # Re-mine from the indexed messages rather than re-walking the JSONL
         # corpus: the rows are already parsed, and the extractor only needs
-        # text. One pass, no second ingest.
+        # text + role. One pass, no second ingest.
         def _stream():
-            cur = conn.execute("SELECT text FROM messages WHERE text IS NOT NULL AND text != ''")
-            for i, (text,) in enumerate(cur):
-                yield text, "<remine>", i
+            cur = conn.execute(
+                "SELECT text, role FROM messages WHERE text IS NOT NULL AND text != ''"
+            )
+            for i, (text, role) in enumerate(cur):
+                yield text, "<remine>", i, role
 
         profile = _extract_from_text_stream(_stream())
         # Replace rather than merge — the point is to discard values the old

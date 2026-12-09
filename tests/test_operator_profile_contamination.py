@@ -38,7 +38,7 @@ from extractors.operator_profile import (  # noqa: E402
 
 def _stream(*texts: str):
     for i, t in enumerate(texts):
-        yield t, "<test>", i
+        yield t, "<test>", i, "user"
 
 
 # ---------------------------------------------------------------------------
@@ -253,3 +253,251 @@ def test_own_products_drops_the_captured_modifier() -> None:
     assert "harvest-intel" in profile.own_products
     for junk in ("new", "existing"):
         assert junk not in profile.own_products
+
+
+# ---------------------------------------------------------------------------
+# v3 rules — regression tests from the live 669-row index (2026-12-08)
+# Every test below reproduces a field that shipped wrong in a real profile.
+# ---------------------------------------------------------------------------
+
+
+def test_banned_providers_operator_voice_only() -> None:
+    """Live: banned_providers was ['milk','th','during','cors'].
+
+    milk came from an assistant Jura-coffee research table, cors from an
+    assistant xAI-API doc, and 'bash' 72x from the harness system
+    preamble. Only the operator's own words are a ban.
+    """
+    # (text, source, line_no, role) — assistant / system / user.
+    stream = [
+        # Assistant product research — not the operator's voice.
+        ("The Jura ENA Micro 90 has a separate milk frother. Never use milk drinks.",
+         "<t>", 0, "assistant"),
+        # Harness/system preamble — not the operator's voice.
+        ("Use specialized tools instead of bash commands when possible.",
+         "<t>", 1, "system"),
+        # Subagent-summary echo (goose) — not the operator's voice.
+        ("Subagent completed: never use th 2 shuffle.", "<t>", 2, "assistant"),
+        # Skill instructions the operator pasted (grok/user) — real voice,
+        # but 'during' is a function word.
+        ("continuity-protocol: How to silently use the amnesia handoff during a restart.",
+         "<t>", 3, "user"),
+        # The operator's actual preferences — survive.
+        ("Never use spray fluids to start the engine.", "<t>", 4, "user"),
+        ("Never use or recommend cors for the API docs.", "<t>", 5, "user"),
+    ]
+    profile = _extract_from_text_stream(iter(stream))
+    assert "spray" in profile.banned_providers
+    assert "cors" in profile.banned_providers  # user voice, real word
+    for junk in ("milk", "th", "during", "bash"):
+        assert junk not in profile.banned_providers, junk
+
+
+def test_banned_providers_function_words_are_noise() -> None:
+    """Live: 'th' and 'during' were stored as banned providers."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "never use th again",
+            "never recommend during a resume",
+        )
+    )
+    assert profile.banned_providers == []
+
+
+def test_reserved_email_domains_rejected() -> None:
+    """Live: emails_alt contained four@/three@/dotta@/research@/avery@/
+    engineering@example.test — paperclip test fixtures echoed in transcripts."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "contact four@example.test and three@example.test",
+            "avery@example.test engineering@example.test dotta@example.test",
+            "reach me at andrew@88plug.com",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert profile.emails_alt == []
+    assert all("example.test" not in e for e in profile.emails_alt)
+
+
+def test_version_coordinate_local_part_rejected() -> None:
+    """Live: emails_alt contained agentclientprotocol__claude-agent-acp@0.73.0.patch."""
+    profile = _extract_from_text_stream(
+        _stream("pin agentclientprotocol__claude-agent-acp@0.73.0.patch is stale")
+    )
+    assert profile.email_primary == ""
+    assert profile.emails_alt == []
+
+
+def test_email_primary_ranked_by_identity_corroboration() -> None:
+    """Live: email_primary was contain@containerstore.com (4x, assistant
+    shopping research) over the operator's real address (3x). An email
+    sharing a token with a name/handle/github candidate outranks frequency."""
+    profile = _extract_from_text_stream(
+        _stream(
+            # Research addresses the user pasted — 4x, the old winner.
+            "The Container Store: contact contain@containerstore.com for stock",
+            "The Container Store: contact contain@containerstore.com for stock",
+            "contact contain@containerstore.com",
+            "contain@containerstore.com",
+            # The operator's address 3x, corroborated by their git remote
+            # (git@github.com:andrew/) and their repo (github.com/88plug/).
+            "git remote get-url origin -> git@github.com:andrew/plus.git",
+            "pushed to github.com/88plug/total-recall",
+            "see github.com/88plug/total-recall for details",
+            "reach me at andrew@88plug.com",
+            "email andrew@88plug.com again",
+            "and andrew@88plug.com is best",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert "contain@containerstore.com" in profile.emails_alt  # kept, ranked below
+
+
+def test_org_placeholder_values_rejected() -> None:
+    """Live: org was 'example' (org: example in pasted test docs)."""
+    profile = _extract_from_text_stream(
+        _stream("org: example\norganization: test\norg: demo sample")
+    )
+    assert profile.org == ""
+
+
+def test_name_product_plan_suffix_rejected() -> None:
+    """Live: name was 'Cruise Plan' — a paperclip product feature, not a person."""
+    profile = _extract_from_text_stream(
+        _stream("The Cruise Plan tier posts receipts\nandrew@88plug.com")
+    )
+    assert profile.name != "Cruise Plan"
+    # Falls back to the email local part: Andrew.
+    assert profile.name == "Andrew"
+
+
+def test_hostname_digit_start_rejected() -> None:
+    """Live: machines contained '512-bit' (a WPA key size from router research)."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "the WPA2 512-bit RSA key pair is shared",
+            "ssh gaudi-1 for the logs",
+        )
+    )
+    assert "512-bit" not in profile.machines
+    assert "gaudi-1" in profile.machines
+
+
+# ---------------------------------------------------------------------------
+# v3 rules, round 2 — regressions found by re-mining the live 669-row index
+# with the v3 rules (each shipped wrong in a real profile before the fix).
+# ---------------------------------------------------------------------------
+
+
+def test_name_rejects_subscription_info_prose_pair() -> None:
+    """Live: name was 'Subscription Info' (a section heading frequency-won
+    the free-text pair counter). Product-noun suffixes cover Info and
+    Subscription; with a known email, an uncorroborated name falls back to
+    the email local part instead of emitting prose."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "Subscription Info: your plan renews monthly",  # section heading, not a person
+            "Complete Vehicle: the loan is approved",
+            "reach me at andrew@88plug.com",
+            "pushed to github.com/88plug/total-recall",
+        )
+    )
+    assert profile.name == "Andrew"  # email local part, not prose
+    assert profile.name != "Subscription Info"
+
+
+def test_org_field_rejects_sentences_and_versions() -> None:
+    """Live: org was 'without an X-Org-Id header, the first one the user
+    joined. No' (devin instructions pasted 107x) and '6.15' (a version)."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "all devin tools act in one organization: without an X-Org-Id "
+            "header, the first one the user joined. Not found usually means "
+            "another of their orgs.",
+            "org: 6.15 was the previous release",
+            "org: Nova Labs",
+        )
+    )
+    assert profile.org == "Nova Labs"
+
+
+def test_github_user_no_circular_corroboration_via_handle() -> None:
+    """Live: github_user was 'paperclipai' — the handle (mined from the
+    same github.com/paperclipai URLs being ranked) corroborated itself via
+    gh_tokens and beat the operator's real account '88plug' (117x)."""
+    profile = _extract_from_text_stream(
+        _stream(
+            # The operator's own account, cited often but less than paperclip.
+            *(f"see github.com/88plug/total-recall commit {i}" for i in range(3)),
+            # Upstream org the corpus is ABOUT (not the operator's account).
+            *(f"deploy from github.com/paperclipai/spec {i}" for i in range(5)),
+            # The operator's identity email.
+            "my email is andrew@88plug.com",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert profile.github_user == "88plug"
+    assert profile.github_user != "paperclipai"
+
+
+def test_handle_from_email_sld_is_deliberate() -> None:
+    """The operator's own email SLD is a handle candidate (the old code got
+    this by accident via @mention-inside-email). petra@tessaract.dev +
+    github.com/petranx + noisylib noise: tessaract/petranx must win."""
+    profile = _extract_from_text_stream(
+        _stream(
+            *(f"look at github.com/noisylib — github.com/noisylib is great {i}" for i in range(6)),
+            "im petra, email petra@tessaract.dev. see github.com/petranx.",
+            "confirmed petra@tessaract.dev, github.com/petranx",
+        )
+    )
+    handle = (profile.handle or profile.github_user or "").lower()
+    assert handle in ("petranx", "tessaract")
+    assert handle != "noisylib"
+
+
+def test_version_coordinate_emails_rejected() -> None:
+    """Live: emails_alt contained brace-expansion@5.0.9.patch (a branch@version coordinate)."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "pin brace-expansion@5.0.9.patch is stale, agentclientprotocol__claude-agent-acp@0.73.0.patch too",
+            "reach me at andrew@88plug.com",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert profile.emails_alt == []
+    assert profile.emails_alt != ["brace-expansion@5.0.9.patch"]
+
+
+def test_git_identity_trailer_declares_name_and_email() -> None:
+    """Live: 'identity: Andrew Mello <andrew@88plug.com>' (git commit output,
+    3x) lost the email ranking to a dealership contact pasted into 5 shopping
+    messages (anthony@rogerbenaim.com). A declared identity outranks frequency."""
+    profile = _extract_from_text_stream(
+        _stream(
+            *(f"Contact anthony@rogerbenaim.com for the {i} Series intake" for i in ("E46", "E90", "F80")),
+            "David Arquette and Anthony Anderson street dance (see spot)",
+            "identity: Andrew Mello <andrew@88plug.com>",
+            "identity: Andrew Mello <andrew@88plug.com>",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert profile.name == "Andrew Mello"
+    assert profile.emails_alt == ["anthony@rogerbenaim.com"]
+
+
+def test_free_text_name_cannot_corroborate_vendor_email() -> None:
+    """Live: the free-text pair 'Info Problems' (scraped BMW page header, 1687x
+    class) corroborated info@global-logistic-group.com through the generic
+    token 'info', which then corroborated the name back. Non-noise free-name
+    tokens only — and an explicit git identity outranks both."""
+    profile = _extract_from_text_stream(
+        _stream(
+            "Log in Sign up Info Problems Community Search",
+            *(f"contact info@global-logistic-group.com quote {i}" for i in range(9)),
+            "identity: Andrew Mello <andrew@88plug.com>",
+        )
+    )
+    assert profile.email_primary == "andrew@88plug.com"
+    assert profile.name == "Andrew Mello"
+    assert profile.org != "global-logistic-group"

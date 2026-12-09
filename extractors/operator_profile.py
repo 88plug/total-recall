@@ -126,9 +126,30 @@ class OperatorProfile:
 
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# Domains and local-parts that never carry a real operator address:
+# RFC 2606 reserved TLDs (test/invalid/localhost — an address there is
+# unreachable by definition) and version coordinates posing as locals
+# ("pkg__name@0.73.0"). example.com/org/net stay usable: they are the
+# conventional stand-in in real docs (and this codebase's own tests).
+_RESERVED_EMAIL_DOMAINS: frozenset[str] = frozenset(
+    {
+        "example.test",
+        "example.invalid",
+        "invalid",
+        "localhost",
+        "test",
+        "test.com",
+    }
+)
 _FULL_NAME_RE = re.compile(r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b")
 _GIT_USER_NAME_RE = re.compile(r"""git\s+config\s+user\.name\s+["']([^"']+)["']""", re.IGNORECASE)
 _AUTHOR_RE = re.compile(r"""author\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+# Git commit identity trailer: "identity: Andrew Mello <andrew@88plug.com>".
+# The strongest first-person signal in a corpus: the name AND the email are
+# declared together in one line of the operator's own git output.
+_GIT_IDENTITY_RE = re.compile(
+    r"""identity:\s*([A-Z][a-zA-Z.'-]*(?:\s+[A-Z][a-zA-Z.'-]*)*)\s*<([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>"""
+)
 # Hostname: tokens appearing in ssh/deploy/hostname invocation contexts.
 # Captures identifiers that look like machine names (contain a hyphen or
 # start with a known prefix like relay-, host-, node-) in positional
@@ -179,6 +200,35 @@ _NOISE_TOKENS: frozenset[str] = frozenset(
         "me",
         "us",
         "i",
+        # function words observed after "never use/recommend/mention X" in
+        # real corpora ("never use th 2 shuffle", "never use during a
+        # resume") — none of these is ever a provider
+        "th",
+        "during",
+        "them",
+        "they",
+        "he",
+        "she",
+        "who",
+        "which",
+        "why",
+        "how",
+        "when",
+        "while",
+        "until",
+        "since",
+        "because",
+        "than",
+        "then",
+        "else",
+        "also",
+        "one",
+        "two",
+        "each",
+        "per",
+        "via",
+        "some",
+        "most",
         # generic nouns that show up in prose about the work
         "word",
         "words",
@@ -199,6 +249,8 @@ _NOISE_TOKENS: frozenset[str] = frozenset(
         "items",
         "value",
         "values",
+        "info",
+        "infos",
         "name",
         "names",
         "data",
@@ -496,6 +548,10 @@ def _looks_like_person_name(s: str) -> bool:
     parts = (s or "").split()
     if len(parts) != 2:
         return False
+    # Determiner-initial free-text matches ("The Cruise Plan") are never
+    # person names; real explicit captures never lead with an article.
+    if parts[0].lower() in ("the", "a", "an"):
+        return False
     return parts[1] not in _PRODUCT_NOUN_SUFFIXES
 
 
@@ -577,6 +633,16 @@ _PRODUCT_NOUN_SUFFIXES: frozenset[str] = frozenset(
         "Queue",
         "Stream",
         "Event",
+        "Plan",
+        "Plans",
+        "Info",
+        "Information",
+        "Subscription",
+        "Overview",
+        "Summary",
+        "Details",
+        "Office",
+        "Build",
     }
 )
 
@@ -740,6 +806,54 @@ _HANDLE_GIT_REMOTE_RE = re.compile(
     r"(?:git@[\w.-]+:|https?://[\w.-]+/)([A-Za-z0-9][A-Za-z0-9_-]{0,38})/[\w.-]+\.git"
 )
 _HANDLE_MENTION_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]{1,38})\b")
+
+# Placeholder org values captured from "org: example" / "organization: test" in
+# pasted docs and fixtures — never a real organization.
+_ORG_PLACEHOLDER_VALUES: frozenset[str] = frozenset(
+    {
+        "example",
+        "sample",
+        "demo",
+        "test",
+        "tests",
+        "invalid",
+        "unknown",
+        "none",
+        "null",
+        "your-org",
+        "my-org",
+        "the-org",
+    }
+)
+
+# An "org:" capture that contains an English function word is a sentence, not
+# an organization ("organization: without an X-Org-Id header, the first one
+# the user joined" — devin instructions pasted into a transcript, 107x on a
+# real corpus). Real orgs are 1-4 proper-noun words ("Acme Corp", "Nova
+# Labs"). A leading digit is a version ("org: 6.15").
+_ORG_FUNCTION_WORDS: frozenset[str] = frozenset(
+    {
+        "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
+        "without", "first", "one", "user", "header", "joined", "no", "not",
+        "usually", "means", "same", "goal", "agents", "budget", "issues",
+        "entry", "profile", "environments", "access", "all", "any", "each",
+        "every", "some", "most", "more", "less", "than", "then", "that",
+        "this", "these", "those", "was", "is", "are", "be", "been", "has",
+        "have", "it", "its",
+    }
+)
+
+
+def _looks_like_org_name(s: str) -> bool:
+    """Reject org-field captures that are sentences or versions."""
+    t = (s or "").strip()
+    if not t or t[0].isdigit():
+        return False
+    words = t.split()
+    if len(words) > 4:
+        return False
+    return not any(w.lower() in _ORG_FUNCTION_WORDS for w in words)
+
 
 # GitHub user (separate from handle — used for github_user field specifically)
 _GITHUB_USER_RE = re.compile(r"github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})")
@@ -924,20 +1038,20 @@ def _extract_text_from_record(rec: dict) -> str:
 
 def _iter_text_from_paths(
     jsonl_paths: Iterable[Path],
-) -> Iterable[tuple[str, str, int]]:
-    """Yield ``(text, source, line_no)`` triples by walking JSONL files."""
+) -> Iterable[tuple[str, str, int, str | None]]:
+    """Yield ``(text, source, line_no, role)`` quadruples by walking JSONL files."""
     for path in jsonl_paths:
         path = Path(path)
         for line_no, rec in _iter_jsonl_records(path):
             text = _extract_text_from_record(rec)
             if text:
-                yield text, str(path), line_no
+                yield text, str(path), line_no, getattr(rec, "type", None)
 
 
 def _iter_text_from_records(
     records: Iterable[Any],
-) -> Iterable[tuple[str, str, int]]:
-    """Yield ``(text, source, line_no)`` triples from in-memory records.
+) -> Iterable[tuple[str, str, int, str | None]]:
+    """Yield ``(text, source, line_no, role)`` quadruples from in-memory records.
 
     Accepts both :class:`lib.schema.Record` instances (using
     ``source_file`` + ``byte_offset`` for citation) and raw dicts of the
@@ -951,6 +1065,7 @@ def _iter_text_from_records(
             text = _extract_text_from_record(rec)
             source = str(rec.get("source_file", "<record>"))
             line_no = int(rec.get("byte_offset", 0) or 0)
+            role = str(rec.get("type") or "") or None
         else:
             # Record-like: prefer .text, then assistant content blocks.
             t = getattr(rec, "text", None)
@@ -969,17 +1084,27 @@ def _iter_text_from_records(
             source_attr = getattr(rec, "source_file", None)
             source = str(source_attr) if source_attr else "<record>"
             line_no = int(getattr(rec, "byte_offset", 0) or 0)
+            role = getattr(rec, "type", None)
         if text:
-            yield text, source, line_no
+            yield text, source, line_no, role
 
 
 def _extract_from_text_stream(
-    stream: Iterable[tuple[str, str, int]],
+    stream: Iterable[tuple],
 ) -> OperatorProfile:
-    """Shared mining body: consume ``(text, source, line_no)`` triples."""
+    """Shared mining body: consume ``(text, source, line_no)`` triples.
+
+    A 4th element ``role`` is accepted when present (``user`` / ``assistant`` /
+    ``system``); callers built before roles exist yield 3-tuples. Role gates
+    only fields where voice matters (banned providers: assistant research
+    output and harness preambles are not the operator's preferences).
+    """
     profile = OperatorProfile()
 
     email_counts: Counter[str] = Counter()
+    # Emails declared in a git identity trailer (Name <email>) — first-person
+    # declarations, ranked above any frequency-mined address.
+    identity_email_counts: Counter[str] = Counter()
     name_counts: Counter[str] = Counter()
     explicit_name_counts: Counter[str] = Counter()
     machine_hits: dict[str, dict[str, Any]] = {}
@@ -1005,12 +1130,32 @@ def _extract_from_text_stream(
         if cite not in bucket and len(bucket) < max_cites:
             bucket.append(cite)
 
-    for text, source, line_no in stream:
+    for item in stream:
+        if isinstance(item, tuple) and len(item) >= 4:
+            text, source, line_no, role = item[0], item[1], item[2], item[3]
+        else:
+            text, source, line_no = item
+            role = None
         if not text:
             continue
 
         for m in _EMAIL_RE.findall(text):
-            email_counts[m.lower()] += 1
+            em = m.lower()
+            # Reserved/example domains (test fixtures, docs placeholders) and
+            # version coordinates posing as locals ("pkg__name@0.73.0")
+            # are never the operator's address. "git@github.com" is the git
+            # remote protocol pseudo-address, not a person. A domain whose
+            # first label is numeric ("brace-expansion@5.0.9.patch") is a
+            # version coordinate, not mail.
+            local, _, domain = em.partition("@")
+            if (
+                domain in _RESERVED_EMAIL_DOMAINS
+                or "__" in local
+                or local == "git"
+                or (domain.split(".") and domain.split(".")[0].isdigit())
+            ):
+                continue
+            email_counts[em] += 1
             _cite("email", source, line_no)
 
         # Name signals split by source authority. Explicit identity
@@ -1031,6 +1176,15 @@ def _extract_from_text_stream(
             if _looks_like_real_name(m):
                 explicit_name_counts[m] += 1
                 _cite("name", source, line_no)
+        for m_name, m_email in _GIT_IDENTITY_RE.findall(text):
+            if _looks_like_real_name(m_name):
+                explicit_name_counts[m_name] += 1
+                _cite("name", source, line_no)
+                em = m_email.lower()
+                local, _, domain = em.partition("@")
+                if domain not in _RESERVED_EMAIL_DOMAINS and "__" not in local and local != "git":
+                    identity_email_counts[em] += 1
+                    _cite("email", source, line_no)
 
         # Hostnames: context-anchored (ssh/deploy/hostname lines). The
         # context regex matches the first word after `ssh`/`deploy to`/etc,
@@ -1046,6 +1200,10 @@ def _extract_from_text_stream(
                 continue
             # Reject pure IPs — those land in lan_ips / tailscale_ips.
             if all(c.isdigit() or c == "." for c in host):
+                continue
+            # Hostnames never start with a digit ("512-bit" is a WPA key
+            # size from router research, not a machine).
+            if host[0].isdigit():
                 continue
             # Shape is decided once, over the whole candidate set, by
             # _filter_hostnames() at reduce time — a bare name like `yuzu`
@@ -1067,6 +1225,14 @@ def _extract_from_text_stream(
 
         for victim in _BANNED_RE.findall(text):
             v = victim.lower().strip()
+            # Banned providers are the operator's own preferences. Assistant
+            # research output ("never use milk ... frother" in a Jura
+            # product table) and harness/system preambles ("never use
+            # bash commands") are NOT the operator's voice — only user
+            # records count. Function words ("th", "during") that survive
+            # the stoplist regex are dropped here as well.
+            if role is not None and role != "user":
+                continue
             if v and not _is_noise_token(v):
                 banned[v] += 1
                 _cite("banned_providers", source, line_no)
@@ -1101,8 +1267,15 @@ def _extract_from_text_stream(
             if hk not in _HANDLE_STOPLIST:
                 handles[hk] += 1
                 _cite("handle", source, line_no)
-        for h in _HANDLE_MENTION_RE.findall(text):
-            hk = h.lower()
+        for m in _HANDLE_MENTION_RE.finditer(text):
+            # An @mention inside an email address ("contain@containerstore.com",
+            # "andrew@88plug.com") is not a handle: reject when the capture
+            # is followed by a dot + alphanumeric (a domain continues).
+            # finditer (not findall) so backtracking cannot shrink the
+            # capture to dodge the check.
+            if text[m.end()] == "." and text[m.end() + 1 : m.end() + 2].isalnum():
+                continue
+            hk = m.group(1).lower()
             if hk not in _HANDLE_STOPLIST and len(hk) >= 3:
                 handles[hk] += 1
                 _cite("handle", source, line_no)
@@ -1128,16 +1301,14 @@ def _extract_from_text_stream(
             "apple",
             "amazon",
         }
-        for domain in _ORG_FROM_EMAIL_RE.findall(text):
-            # Use the second-level domain token as the org hint.
-            parts = domain.lower().rstrip(".").split(".")
-            token = parts[-2] if len(parts) >= 2 else parts[0]
-            if token and token not in _ORG_DOMAIN_STOPLIST and len(token) >= 3:
-                orgs[token] += 1
-                _cite("org", source, line_no)
+        # Org-from-email is deferred to the reduce step: harvesting every
+        # address in the corpus made the operator's org the vendor of a page
+        # they researched ("contain@containerstore.com" -> org
+        # containerstore). Only the *ranked* emails (below) may feed orgs.
         for org_name in _ORG_FIELD_RE.findall(text):
             ot = org_name.strip()
-            if ot:
+            first = ot.split()[0].strip(",.").lower() if ot.split() else ""
+            if ot and first not in _ORG_PLACEHOLDER_VALUES and _looks_like_org_name(ot):
                 orgs[ot] += 1
                 _cite("org", source, line_no)
 
@@ -1213,10 +1384,82 @@ def _extract_from_text_stream(
     # ----- Reduce to single-best values + confidence ------------------------
 
     if email_counts:
-        primary_email, primary_count = email_counts.most_common(1)[0]
+        # Rank emails by identity corroboration, frequency only as the tiebreak.
+        # Raw frequency put scraped research addresses (contact@containerstore.com
+        # 4x, vendor pages the user pasted) ahead of the operator's real
+        # address, which poisoned identity_tokens and every downstream
+        # ranking (name/handle/github_user) with it. An email whose local
+        # part or SLD shares a token with an explicit name candidate, a
+        # handle candidate, or a github user candidate is the operator's;
+        # a 10x boost makes corroboration dominate frequency.
+        _pre_email_tokens: set[str] = set()
+        for nm in explicit_name_counts:
+            _pre_email_tokens.update(nm.lower().split())
+        for nm in name_counts:
+            # Free-text names corroborate emails ("Hi, this is Dana Lopez"),
+            # but only via non-noise tokens: "Info Problems" from a scraped
+            # page header must not corroborate "info@vendor.com" through
+            # the generic word "info".
+            _pre_email_tokens.update(
+                tok for tok in nm.lower().split() if not _is_noise_token(tok)
+            )
+        _pre_email_tokens.update(handles)
+        _pre_email_tokens.update(github_users)
+        _pre_email_tokens.update(orgs)
+
+        def _email_sort_key(em: str) -> tuple[int, int, str]:
+            toks = _identity_tokens_from_email(em)
+            corroborated = 1 if (toks & _pre_email_tokens) else 0
+            return (-corroborated, -email_counts[em], em)
+
+        # A git identity trailer ("identity: Name <email>") is a first-person
+        # declaration and outranks any frequency-mined address: a dealership
+        # contact pasted into 5 shopping messages (anthony@...) cannot beat
+        # the operator's own git output.
+        _declared = [em for em in email_counts if em in identity_email_counts]
+        if _declared:
+            primary_email = max(
+                _declared, key=lambda em: (identity_email_counts[em], email_counts[em])
+            )
+            primary_count = email_counts[primary_email]
+            _ranked_emails = [primary_email] + [
+                em for em in sorted(email_counts, key=_email_sort_key) if em != primary_email
+            ]
+        else:
+            _ranked_emails = sorted(email_counts, key=_email_sort_key)
+            primary_email = _ranked_emails[0]
+            primary_count = email_counts[primary_email]
+        primary_count = email_counts[primary_email]
         profile.email_primary = primary_email
-        profile.emails_alt = [e for e, _ in email_counts.most_common()[1:6]]
-        profile.confidence["email_primary"] = min(1.0, 0.5 + 0.1 * primary_count)
+        profile.emails_alt = _ranked_emails[1:6]
+        corroborated = bool(_identity_tokens_from_email(primary_email) & _pre_email_tokens)
+        if primary_email in identity_email_counts:
+            profile.confidence["email_primary"] = 1.0
+        elif corroborated:
+            profile.confidence["email_primary"] = min(1.0, 0.5 + 0.1 * primary_count)
+        elif _pre_email_tokens:
+            # Other identity evidence exists and disagrees with this
+            # email (scraped vendor address outranking the operator's own).
+            profile.confidence["email_primary"] = min(0.7, 0.35 + 0.05 * primary_count)
+        else:
+            # No identity evidence anywhere in the corpus: the email is
+            # the only signal and frequency is all we have (old formula).
+            profile.confidence["email_primary"] = min(1.0, 0.5 + 0.1 * primary_count)
+        # Org from email domain, but only from the ranked (identity-
+        # corroborated first) emails — the operator's org is their own
+        # email's domain, not any address on a page they researched.
+        for em in _ranked_emails[:1]:
+            for domain in _ORG_FROM_EMAIL_RE.findall(em):
+                parts = domain.lower().rstrip(".").split(".")
+                token = parts[-2] if len(parts) >= 2 else parts[0]
+                if (
+                    token
+                    and token not in _ORG_DOMAIN_STOPLIST
+                    and token not in _RESERVED_EMAIL_DOMAINS
+                    and len(token) >= 3
+                ):
+                    orgs[token] += 1
+                    _cite("org", "email", 0)
     # Identity tokens corroborate a candidate against what we already know
     # for certain — the operator's own email. Frequency alone is not evidence
     # of identity: a corpus about Intel Gaudi mentions "Intel Gaudi" (438x)
@@ -1229,28 +1472,46 @@ def _extract_from_text_stream(
         # the *pattern* was authoritative — `author = "..."` also matches inside
         # a code snippet the operator pasted, which is how `author="Intel..."`
         # from a quoted diff tied with the operator's real name at 1 hit each
-        # and won on insertion order. Corroborate here too.
+        # and won on insertion order. Corroborate here too. When identity
+        # tokens exist (an email is known) and NO candidate shares one, the
+        # "declaration" is prose from a pasted snippet, not the operator —
+        # fall through to the email local part instead of emitting it.
         best_name, n = _best_corroborated(explicit_name_counts, identity_tokens)
-        profile.name = best_name
         corroborated = _shares_identity_token(best_name, identity_tokens)
-        profile.confidence["name"] = min(
-            1.0 if corroborated else 0.7, (0.7 if corroborated else 0.5) + 0.1 * n
-        )
+        if identity_tokens and not corroborated:
+            pass  # uncorroborated explicit name + known email -> email fallback
+        else:
+            profile.name = best_name
+            profile.confidence["name"] = min(
+                1.0 if corroborated else 0.7, (0.7 if corroborated else 0.5) + 0.1 * n
+            )
     elif name_counts:
         # Filtered free-text wins over email-derived: real "First Last"
         # mentions are better signal than capitalizing an email local part.
         # Ranked by corroboration first so a product name cannot out-shout
-        # the operator simply by being the subject of the work.
+        # the operator simply by being the subject of the work. When identity
+        # tokens exist (an email is known) and no free-text name shares one,
+        # the top names are corpus subject matter ("Las Vegas" 1687x in
+        # shopping research), not the operator — use the email local part.
         best_name, n = _best_corroborated(name_counts, identity_tokens)
-        profile.name = best_name
         corroborated = _shares_identity_token(best_name, identity_tokens)
-        profile.confidence["name"] = min(
-            0.8 if corroborated else 0.6, (0.5 if corroborated else 0.4) + 0.05 * n
-        )
-    elif profile.email_primary and "@" in profile.email_primary:
+        if identity_tokens and not corroborated:
+            pass  # uncorroborated free-text name + known email -> email fallback
+        else:
+            profile.name = best_name
+            profile.confidence["name"] = min(
+                0.8 if corroborated else 0.6, (0.5 if corroborated else 0.4) + 0.05 * n
+            )
+    if (
+        not profile.name
+        and profile.email_primary
+        and "@" in profile.email_primary
+    ):
         # Last-resort: derive a candidate from the email local part.
         # ``dana@example.com`` → ``Dana``. Honest when the corpus has
-        # no explicit git/author declaration and no person-name mentions.
+        # no explicit git/author declaration, no person-name mentions, or
+        # only uncorroborated ones (the top names were corpus subject
+        # matter, not the operator).
         local = profile.email_primary.split("@", 1)[0]
         local_main = re.split(r"[._+\-]", local)[0]
         if local_main and local_main.isalpha() and len(local_main) >= 2:
@@ -1269,6 +1530,14 @@ def _extract_from_text_stream(
             for tok in profile.name.lower().split():
                 if len(tok) >= 2:
                     identity_tokens.add(tok)
+        # The operator's own email SLD is itself a handle candidate (the
+        # old @mention regex harvested it from inside the address by
+        # accident; make that deliberate). Seeded with the email's sighting
+        # count so the identity boost can outweigh unrelated noise.
+        if profile.email_primary and "@" in profile.email_primary:
+            _sld = profile.email_primary.split("@", 1)[1].split(".")[0]
+            if _sld and _sld not in _HANDLE_STOPLIST:
+                handles[_sld] += email_counts.get(profile.email_primary, 0)
         # Apply a 10x frequency boost for identity-corroborating candidates.
         IDENTITY_BOOST = 10
         boosted: Counter[str] = Counter()
@@ -1283,14 +1552,16 @@ def _extract_from_text_stream(
     if github_users:
         # A transcript cites upstream repos far more than the operator's own
         # account (vllm-project 260x vs 88plug 39x here), so raw frequency
-        # picks a stranger. Rank by identity corroboration first — the email
-        # SLD, the resolved handle, and name tokens all point at the real
-        # account — and keep frequency only as the tiebreak.
+        # picks a stranger. Rank by identity corroboration first — email
+        # tokens and the resolved name point at the real account — and keep
+        # frequency only as the tiebreak. The handle/org are deliberately
+        # NOT corroboration tokens: both are mined from the same github.com
+        # URLs being ranked, so "handle=paperclipai" would corroborate
+        # "github_user=paperclipai" against the operator's real account.
         gh_tokens = set(identity_tokens)
-        if profile.handle:
-            gh_tokens.add(profile.handle.lower())
-        if profile.org:
-            gh_tokens.add(profile.org.lower())
+        if profile.name:
+            for tok in profile.name.lower().split():
+                gh_tokens.add(tok)
         for gh, _n in _ranked_by_corroboration(github_users, gh_tokens):
             if gh.lower() in _GITHUB_USER_STOPLIST:
                 continue
