@@ -85,6 +85,28 @@ The live index was migrated v5 -> v6 (669 rows preserved, backup at
 first two consolidates ran clean: 3 gist clusters, operator brief v2 readable
 through the running MCP server (`totalrecall.get_operator_brief`).
 
+## Live profile verification pass (2026-12-09)
+
+Running the v3 rules against the live index (force re-mine) exposed that
+the v2 profile itself was vendor noise — every identity field was wrong:
+
+| field | v2 (live) | v3 (live) |
+|---|---|---|
+| name | Cruise Plan | Andrew Mello (git identity, conf 0.8) |
+| email_primary | contain@containerstore.com | andrew@88plug.com (declared, conf 1.0) |
+| github_user | openwrt | 88plug (117x, corroborated) |
+| handle | paperclipai | 88plug |
+| org | example | 88plug |
+| banned_providers | milk, th, during, cors | spray (a real owner-manual ban) |
+| machines | 512-bit | real hosts with IPs |
+
+Root causes fixed (see CHANGELOG for the full list): role-gating the ban
+regex, identity-corroborated email ranking with git-identity declarations
+outranking frequency, breaking the email->name->email corroboration
+circle, non-circular github_user tokens, org sentence rejection, product
+suffixes, digit-leading hostnames, and version-coordinate/reserved-domain
+emails. The live MCP server serves the clean profile and brief v4.
+
 ## Commits
 
 - `3289268` wip: anima-dynamics import from prior session (preserved verbatim)
