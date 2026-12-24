@@ -401,10 +401,9 @@ def _process_record(
     elif rec_type in _INTERRUPT_TYPES:
         sess["interrupts"] += 1
 
-    # Subagent tool use.
-    elif rec_type == "assistant":
-        if _is_subagent_turn(rec):
-            sess["has_subagent"] = True
+    # Subagent tool use. One condition: combining the nested if is equivalent.
+    elif rec_type == "assistant" and _is_subagent_turn(rec):
+        sess["has_subagent"] = True
 
 
 def _process_file(

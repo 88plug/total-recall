@@ -460,7 +460,8 @@ def test_version_coordinate_emails_rejected() -> None:
     """Live: emails_alt contained brace-expansion@5.0.9.patch (a branch@version coordinate)."""
     profile = _extract_from_text_stream(
         _stream(
-            "pin brace-expansion@5.0.9.patch is stale, agentclientprotocol__claude-agent-acp@0.73.0.patch too",
+            "pin brace-expansion@5.0.9.patch is stale, "
+            "agentclientprotocol__claude-agent-acp@0.73.0.patch too",
             "reach me at andrew@88plug.com",
         )
     )
@@ -475,7 +476,10 @@ def test_git_identity_trailer_declares_name_and_email() -> None:
     messages (anthony@rogerbenaim.com). A declared identity outranks frequency."""
     profile = _extract_from_text_stream(
         _stream(
-            *(f"Contact anthony@rogerbenaim.com for the {i} Series intake" for i in ("E46", "E90", "F80")),
+            *(
+                f"Contact anthony@rogerbenaim.com for the {i} Series intake"
+                for i in ("E46", "E90", "F80")
+            ),
             "David Arquette and Anthony Anderson street dance (see spot)",
             "identity: Andrew Mello <andrew@88plug.com>",
             "identity: Andrew Mello <andrew@88plug.com>",
